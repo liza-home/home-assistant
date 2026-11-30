@@ -4,12 +4,120 @@ Notable changes to the lizaIP integration, described in terms of what they chang
 for someone using it. The development repository keeps a fuller log that also
 covers internal work.
 
-The format is based on Keep a Changelog. Versions are calendar versions: `YYYY.MM.N`, where `N` counts the releases made in that month and starts at 1.
+The format is based on Keep a Changelog. Versions are calendar versions: `YYYY.MM.N`, where `N` counts the releases made in that month and starts at 0.
 
 Each release starts with **⚠ Breaking changes**: anything that makes something
 you set up stop working or look different, each with a **What to do:** line
 that says how to get it working again. Features
 that were removed are always listed under **Removed**, new ones under **Added**.
+
+## [2026.12.0] - 2026-11-30
+
+Everything from the 2026.11.3 betas, since 2026.11.2.
+
+### ⚠ Breaking changes
+
+- **A volume slider saved before keeps its old sensitivity.** Volume sliders
+  now default to 50 % sensitivity, but one saved with the old default stays at
+  100 % and moves twice as far per drag.
+  **What to do:** open the slider's **Advanced** panel and set
+  **Sensitivity** to 50 %.
+- **Infrared keys are no longer editable `text` entities.** Each key is a
+  read-only `button` entity, and each infrared device is also a `remote`
+  entity.
+  **What to do:** use the `button.ir_key_*` entities or the **Send IR device
+  key** action, and remove `text.ir_key_*` from recorder excludes.
+- **Variables are off by default on each remote.** While off, user-entered
+  variables are not evaluated and may appear as placeholders; some templates
+  that depend on variables are unavailable.
+  **What to do:** turn on **Settings → Behaviour → Variables** for each remote
+  that needs variables.
+- **The panel's Debug tab is gone.** The debug report, traffic, logging and
+  memory tools are no longer part of lizaIP.
+  **What to do:** for a support request, use **Download diagnostics** in the
+  panel's menu, as before.
+- **The Amazon Fire TV template needs the fireTV integration.** It now sends
+  its keys through fireTV (`firetv_dial`) instead of Android Debug Bridge
+  (`androidtv`), and its Digits page is gone: the Fire TV has no digit keys
+  that way.
+  **What to do:** add the Fire TV with the fireTV integration and add the
+  template's pages for that device.
+
+### Added
+
+- **Slider sensitivity, 1–100 %**, in the slider's **Advanced** panel, for the
+  page or per button. Unset, lights use 100 % and volume 50 %.
+- **Try another IR code set.** If a TV ignores its IR codes, **Reconfigure** on
+  the IR device (or **Change device… → Try another IR code set** on its page)
+  offers the brand's other code sets ("CodeSet 1", "CodeSet 2", …).
+- **Max pages per remote**, under **Settings → Device → Max pages**. It
+  defaults to 20; subpages count. Existing pages are kept, but adding pages
+  beyond the limit is refused.
+- **Infrared key sending through a remote entity.** `remote.send_command`
+  sends the selected key through the lizaIP remote whose button was pressed.
+- **Remove a page's device** from the page editor.
+- **Blank tiles come back.** Home Assistant sends the remote a page again when
+  it opens it, or when the remote is picked up, so it fetches images it
+  dropped. On by default: **Settings → Device → Reload on page change**.
+- **A Variables switch per remote**, under **Settings → Behaviour →
+  Variables**.
+- **Light options pages.** A long touch on a button bound to a light opens
+  pages fitted to the lamp: colours, brightness steps, white temperatures and
+  the scenes of its room.
+- **Colour gradients in pictures**: `fg` and `bg` accept
+  `linear_gradient(A,B,...)`, e.g. `bg=linear_gradient(FBE3A0,F2B14C)`.
+- **A `loxone` logo** for `logo:loxone`.
+- **A search field in the device picker** once the list is longer than eight
+  entries.
+- **Two editor switches for variables** under Settings → Editor, kept by the
+  browser. *Update only visible pages* (on by default) updates a changed
+  variable only on the pages you can see; *Live values in the editor* (off by
+  default) keeps the editor's previews following their entities.
+
+### Changed
+
+- **The vertical slider follows your finger:** where you first touch is the
+  current level, and the level moves with the drag. A volume slider mutes at
+  0 and unmutes above it.
+- **The IR code catalogue key is fetched from Ruwido** each time an IR device
+  is added, instead of being built into the integration. IR devices already
+  added keep working.
+- **The device list shows each remote's battery level** and updates it live.
+- **Restore progress is shown in the panel**, and dialogs stay open while the
+  panel redraws.
+- **Send IR code** asks which lizaIP remote to use before selecting an IR key
+  or code.
+- **The page previews scale with the panel**, in portrait and landscape alike.
+- **Page links in the shipped templates end in an ellipsis** -- Apps…,
+  Digits…, Inputs…, More… -- to say another page follows. Pages added before
+  keep their old labels until they are added again.
+- **Live icons follow the remote's Update interval** (500 ms by default).
+- **Corner radius also rounds icons and logos drawn on a background**, at tile
+  size.
+- **The device picker shows each device's room, maker and model**, and marks
+  the current one when changing a page's device. Add-ons are no longer offered.
+
+### Removed
+
+- **The Debug tab** -- see Breaking changes.
+- **The Fire TV template's Digits page** -- see Breaking changes.
+
+### Fixed
+
+- Pages keep their order when the page order file is missing or broken.
+- A remote picked from the device list opens on its Pages tab, not on
+  Settings.
+- The Table of contents now updates when pages are reordered.
+- Logos and icons beside title text keep a consistent size even beside
+  punctuation or lowercase-only text.
+- Mute, repeat, shuffle and cycle buttons show the right icon and tooltip.
+- Device names with quotation marks read correctly in the device picker.
+- A factory-reset remote connects again while Home Assistant still has it
+  configured.
+- Page thumbnails could stay blank in the Home Assistant app.
+- Variable pictures and titles could stay on their fallback until the page
+  was reloaded.
+- TV app icons stayed blank once the TV was off.
 
 ## [2026.11.3b4] - 2026-11-27
 
