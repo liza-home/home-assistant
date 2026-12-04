@@ -203,6 +203,20 @@
           "description": "Il codice infrarosso da trasmettere, codificato in base64."
         }
       }
+    },
+    "set_page_visibility": {
+      "name": "Mostra o nascondi pagina",
+      "description": "Mostra una pagina sul telecomando o la nasconde. Una pagina nascosta viene rimossa dal telecomando: non mostra nulla, le sue variabili non vengono aggiornate e le pagine di riepilogo la saltano. Se il telecomando la sta mostrando, compare la pagina successiva.",
+      "fields": {
+        "page_id": {
+          "name": "Pagina",
+          "description": "L'id della pagina."
+        },
+        "visible": {
+          "name": "Visibile",
+          "description": "«true» mostra la pagina, «false» la nasconde, «toggle» la inverte."
+        }
+      }
     }
   },
   "exceptions": {
@@ -286,6 +300,9 @@
     },
     "refresh_failed": {
       "message": "Aggiornamento delle sorgenti dinamiche non riuscito per: {devices}"
+    },
+    "page_not_found": {
+      "message": "There is no page {page_id} on this device."
     }
   },
   "issues": {
@@ -401,6 +418,13 @@
         "fr": "Français",
         "it": "Italiano",
         "es": "Español"
+      }
+    },
+    "page_visibility": {
+      "options": {
+        "true": "Mostra",
+        "false": "Nascondi",
+        "toggle": "Inverti"
       }
     }
   }

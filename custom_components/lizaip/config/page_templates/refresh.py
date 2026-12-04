@@ -35,6 +35,7 @@ from homeassistant.helpers.event import async_call_later
 
 from ...action_controller import SLIDER_VERTICAL_KEY
 from ...const import DOMAIN
+from ..const import is_hidden
 from ...shared.assignment import (
     name_is_user_written,
     ASSIGNMENT_DYNAMIC_KEY,
@@ -605,7 +606,7 @@ async def _async_refresh_locked(
         changed = False
         for page in await store.async_get_pages(device_id):
             pid = page.get("id")
-            if pid is None or page_id not in (None, pid):
+            if pid is None or is_hidden(page) or page_id not in (None, pid):
                 continue
             # A page made with variables off keeps them off, as its new parts do.
             meta = page.get("template")

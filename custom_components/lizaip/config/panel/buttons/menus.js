@@ -119,6 +119,11 @@ export const ButtonsMenusMixin = {
       label: isSub ? this._t("make_mainpage") : this._t("make_subpage"),
       run: () => this._setPageSubpage(page, !isSub),
     },
+    {
+      cls: "face-menu-hidden",
+      label: this._t(page.hidden ? "show_page" : "hide_page"),
+      run: () => this._setPageHidden(page, !page.hidden),
+    },
     // A page with a device -- made from a template, or given one -- offers to
     // change it; a page without one offers to assign one.
     page.template?.type || page.template?.target?.device ? {

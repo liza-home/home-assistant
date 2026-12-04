@@ -40,6 +40,7 @@ async def async_queue_targets(hass: HomeAssistant) -> set[str]:
     from ...runtime import get_assignments, get_store, resolve_device_id
     from ...action_controller.toggle import representative_steps
     from ...const import DEFAULT_PAGE_ID, DOMAIN
+    from ..const import is_hidden
 
     targets: set[str] = set()
     store = get_store(hass)
@@ -49,6 +50,8 @@ async def async_queue_targets(hass: HomeAssistant) -> set[str]:
             if not device_id:
                 continue
             for page in await store.async_get_pages(device_id):
+                if is_hidden(page):
+                    continue
                 page_id = page.get("id", DEFAULT_PAGE_ID)
                 # The page's own player, for `${_device.media_title_prev}`.
                 template_target = (page.get("template") or {}).get("target") or {}

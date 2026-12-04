@@ -523,6 +523,21 @@ export const PagesMixin = {
     return true;
   },
 
+  /** Hide a page from the remote, or show it again.
+   *
+   * A hidden page stays in this strip, dimmed: it is taken off the device and
+   * its variables stop updating, but it keeps its buttons.
+   */
+  async _setPageHidden(page, hide) {
+    page.hidden = !!hide;
+    this._render();
+    try {
+      if (await this._updatePage(page, { hidden: !!hide })) this._render();
+    } catch (e) {
+      // Kept on screen like the subpage write; the next load reconciles.
+    }
+  },
+
   /** Flip a page between main and subpage, and tell the remote.
    *
    * Written through `update_page` like the title is, so the same push to the

@@ -85,9 +85,10 @@ export const ButtonsPageStripMixin = {
 
       const isActive = i === this._currentPageIdx;
       const subpageNote = page.subpage ? `, ${this._t("a11y_subpage")}` : "";
+      const hiddenNote = (page.hidden || page.hidden_via) ? `, ${this._t("a11y_hidden_page")}` : "";
       const spokenName = this._t("page_name_pos", {
         name: this._pageLabel(page), n: i + 1, m: this._pages.length,
-      }) + subpageNote;
+      }) + subpageNote + hiddenNote;
 
       // The open page is named by `data-a11y-name` and a closed one by the
       // container's `aria-label` — the same split `_render()` makes, so a

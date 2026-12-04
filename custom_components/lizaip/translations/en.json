@@ -203,6 +203,20 @@
           "description": "The infrared code to transmit, base64 encoded."
         }
       }
+    },
+    "set_page_visibility": {
+      "name": "Show or hide page",
+      "description": "Show a page on the remote, or hide it. A hidden page is taken off the remote: it shows nothing, its variables are not updated, and it is skipped by overview pages. If the remote shows it, the next page is shown.",
+      "fields": {
+        "page_id": {
+          "name": "Page",
+          "description": "The id of the page."
+        },
+        "visible": {
+          "name": "Visible",
+          "description": "True shows the page, false hides it, toggle flips it."
+        }
+      }
     }
   },
   "exceptions": {
@@ -286,6 +300,9 @@
     },
     "refresh_failed": {
       "message": "Refreshing the dynamic sources failed for: {devices}"
+    },
+    "page_not_found": {
+      "message": "There is no page {page_id} on this device."
     }
   },
   "issues": {
@@ -401,6 +418,13 @@
         "fr": "Français",
         "it": "Italiano",
         "es": "Español"
+      }
+    },
+    "page_visibility": {
+      "options": {
+        "true": "Show",
+        "false": "Hide",
+        "toggle": "Toggle"
       }
     }
   }

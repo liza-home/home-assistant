@@ -370,6 +370,28 @@ The tools never write outside the paths the panel uses: `async_add_template_page
 (`config/template_pages.py`, shared with the panel's template handlers) for a new page, the store plus `fire_config_changed` for a button, `_push_page_list` for a deleted
 page.
 
+### Showing and hiding a page from an automation
+
+`lizaip.set_page_visibility` (target: a lizaIP device, `page_id`, `visible`: `true`,
+`false` or `toggle`) sets the stored `hidden` flag of a page. It is the same flag as the
+panel's **Hide page / Show page** menu item, which dims the page in the strip and marks it
+with an eye badge. A hidden page is left out of the device sync (`del_page`), of the
+variable tracking and of overview pages; showing it sends it again and refreshes its
+variables. If the remote is on the page when it is hidden, `device_sync` moves it to the
+next visible page. The remote need not be connected; the change is synced on connect.
+The `liza` LLM API exposes the flag too (`lizaip_update_page`, `hidden`).
+A subpage that only hidden pages link to is hidden with them (`hidden_via`, derived in
+`config/page_links.py` by `LizaRemoteStore.async_get_pages`, never stored).
+
+```yaml
+action: lizaip.set_page_visibility
+target:
+  device_id: 0123456789abcdef0123456789abcdef
+data:
+  page_id: 4
+  visible: toggle
+```
+
 ## Image Server (imgserv)
 
 The integration bundles an on-demand PNG image rendering server at `/api/imgserv/`.

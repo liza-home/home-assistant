@@ -373,6 +373,7 @@ class ListRemotesTool(llm.Tool):
                         "name": page_name(str(p.get("title") or ""), p["id"]),
                         "title": p.get("title") or "",
                         "subpage": bool(p.get("subpage")),
+                        "hidden": bool(p.get("hidden")),
                     }
                     for p in pages if isinstance(p, dict) and p.get("id") is not None
                 ],
@@ -870,7 +871,8 @@ class UpdatePageTool(llm.Tool):
     description = (
         "Change a page: its name, its title icon, its position among the pages "
         "(1 = first), or whether it is a subpage (reachable only from a 'go to page' "
-        "button, not in the remote's own page list). Give only what changes."
+        "button, not in the remote's own page list), or whether it is hidden "
+        "(taken off the remote, no variables). Give only what changes."
     )
     parameters = vol.Schema({
         vol.Optional("remote"): str,
@@ -879,13 +881,14 @@ class UpdatePageTool(llm.Tool):
         vol.Optional("title_icon"): str,
         vol.Optional("position"): vol.All(vol.Coerce(int), vol.Range(min=1)),
         vol.Optional("subpage"): bool,
+        vol.Optional("hidden"): bool,
     })
 
     @_serialized
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext,
     ) -> JsonObjectType:
-        from .config.const import PAGE_SUBPAGE_KEY
+        from .config.const import PAGE_HIDDEN_KEY, PAGE_SUBPAGE_KEY
         from .config.events import fire_config_changed
         from .config.page_templates.page_source import page_name, title_parts
         from .config.page_list import push_page_list
@@ -894,8 +897,8 @@ class UpdatePageTool(llm.Tool):
         args = self.parameters(tool_input.tool_args)
         entry, device_id = _remote(hass, args.get("remote"))
         await _require_admin(hass, llm_context)
-        if not any(k in args for k in ("name", "title_icon", "position", "subpage")):
-            raise LizaIPToolError("Say what changes: name, title_icon, position or subpage")
+        if not any(k in args for k in ("name", "title_icon", "position", "subpage", "hidden")):
+            raise LizaIPToolError("Say what changes: name, title_icon, position, subpage or hidden")
 
         store = get_store(hass)
         pages = await store_pages(hass, device_id)
@@ -914,6 +917,9 @@ class UpdatePageTool(llm.Tool):
             # Written whether true or false, as the panel does: the store keeps
             # the key only while it is true.
             page[PAGE_SUBPAGE_KEY] = args["subpage"]
+            content_changed = True
+        if "hidden" in args:
+            page[PAGE_HIDDEN_KEY] = args["hidden"]
             content_changed = True
         moved = False
         if "position" in args:
@@ -935,6 +941,7 @@ class UpdatePageTool(llm.Tool):
             "title": page.get("title") or "",
             "position": [p.get("id") for p in pages].index(page["id"]) + 1,
             "subpage": bool(page.get(PAGE_SUBPAGE_KEY)),
+            "hidden": bool(page.get(PAGE_HIDDEN_KEY)),
         }
 
 

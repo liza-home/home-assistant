@@ -57,7 +57,7 @@ from ..shared.tokens import (
     template_target_entity,
     page_scope,
 )
-from .const import CONFIG_CHANGED_EVENT
+from .const import CONFIG_CHANGED_EVENT, is_hidden
 from .welcome_page import async_effective_pages
 
 _LOGGER = logging.getLogger(__name__)
@@ -242,6 +242,8 @@ async def _async_variable_uses_in_scope(
         stand_in = effective.assignments
     for page in pages:
         if not isinstance(page, dict):
+            continue
+        if is_hidden(page):
             continue
         page_id = page.get("id", 1)
         templates[page_id] = page.get("template")

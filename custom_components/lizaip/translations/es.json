@@ -203,6 +203,20 @@
           "description": "El código infrarrojo que se transmite, codificado en base64."
         }
       }
+    },
+    "set_page_visibility": {
+      "name": "Mostrar u ocultar página",
+      "description": "Muestra una página en el mando o la oculta. Una página oculta se quita del mando: no muestra nada, sus variables no se actualizan y las páginas de resumen la omiten. Si el mando la está mostrando, aparece la página siguiente.",
+      "fields": {
+        "page_id": {
+          "name": "Página",
+          "description": "El id de la página."
+        },
+        "visible": {
+          "name": "Visible",
+          "description": "«true» muestra la página, «false» la oculta y «toggle» la alterna."
+        }
+      }
     }
   },
   "exceptions": {
@@ -286,6 +300,9 @@
     },
     "refresh_failed": {
       "message": "Error al actualizar las fuentes dinámicas de: {devices}"
+    },
+    "page_not_found": {
+      "message": "There is no page {page_id} on this device."
     }
   },
   "issues": {
@@ -401,6 +418,13 @@
         "fr": "Français",
         "it": "Italiano",
         "es": "Español"
+      }
+    },
+    "page_visibility": {
+      "options": {
+        "true": "Mostrar",
+        "false": "Ocultar",
+        "toggle": "Alternar"
       }
     }
   }

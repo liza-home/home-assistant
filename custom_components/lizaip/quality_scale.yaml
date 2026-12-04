@@ -39,7 +39,7 @@ rules:
   docs-actions:
     status: done
     comment: >
-      Every action (firmware_update, send_ir, launch_app, goto_page and the other
+      Every action (firmware_update, send_ir, launch_app, goto_page, set_page_visibility and the other
       device commands, refresh_dynamic_sources) is described in services.yaml,
       strings.json and the "Actions" section of README.public.md.
   docs-conditions:

@@ -16,7 +16,7 @@ from ..runtime import entry_connection
 from ..shared.assignment import ASSIGNMENT_DYNAMIC_KEY, ASSIGNMENT_LONGTOUCH_KEY
 from ..shared.authorship import as_system
 from ..shared.logs import entry_id_logger
-from .const import EMPTY_BUTTON, is_subpage, step_service
+from .const import EMPTY_BUTTON, is_hidden, is_subpage, step_service
 from .events import fire_config_changed
 from .internal_commands import pinned_page_ids
 from .listeners import schedule_push_rescan
@@ -48,7 +48,7 @@ def deliverable_main_pages(conn: LizaIPConnection, pages: list[Any]) -> list[int
         return None
     if not device_holds_every_page(conn, pages):
         return None
-    return [p["id"] for p in pages if not is_subpage(p)]
+    return [p["id"] for p in pages if not is_subpage(p) and not is_hidden(p)]
 
 
 def device_holds_every_page(conn: LizaIPConnection, pages: list[Any]) -> bool:
@@ -60,7 +60,7 @@ def device_holds_every_page(conn: LizaIPConnection, pages: list[Any]) -> bool:
     """
     known = conn.page_cache.pages
     return known is not None and all(
-        p["id"] in known for p in pages if not is_subpage(p)
+        p["id"] in known for p in pages if not is_subpage(p) and not is_hidden(p)
     )
 
 

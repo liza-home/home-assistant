@@ -103,11 +103,11 @@ def _listed_pages(pages: list[Any], exclude: str, overviews: set[Any] | frozense
     a button bound to this source -- because a page made from an unbound
     template is stored without a ``template:`` key to recognise it by.
     """
-    from ..const import is_subpage
+    from ..const import is_hidden, is_subpage
 
     listed = []
     for page in pages or []:
-        if not isinstance(page, dict) or is_subpage(page) or page.get("id") is None:
+        if not isinstance(page, dict) or is_subpage(page) or is_hidden(page) or page.get("id") is None:
             continue
         if page["id"] in overviews:
             continue

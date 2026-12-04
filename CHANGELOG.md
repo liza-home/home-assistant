@@ -11,6 +11,18 @@ you set up stop working or look different, each with a **What to do:** line
 that says how to get it working again. Features
 that were removed are always listed under **Removed**, new ones under **Added**.
 
+## [2026.12.1b1] - 2026-12-04
+
+### Added
+
+- **An automation can show or hide a page.** The new `lizaip.set_page_visibility`
+  action (`page_id`, `visible`: `true`, `false` or `toggle`) takes a page off the
+  remote or puts it back. A hidden page is not sent to the device, its variables are
+  not calculated, and a remote showing it moves to the next visible page. The editor
+  has the same switch (**Hide page / Show page** in the page's menu); a hidden page
+  is dimmed with an eye badge. A subpage that only hidden pages link to is hidden
+  and shown with them.
+
 ## [2026.12.0] - 2026-11-30
 
 Everything from the 2026.11.3 betas, since 2026.11.2.

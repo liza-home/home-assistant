@@ -203,6 +203,20 @@
           "description": "Der zu sendende Infrarotcode, base64-codiert."
         }
       }
+    },
+    "set_page_visibility": {
+      "name": "Seite ein- oder ausblenden",
+      "description": "Zeigt eine Seite auf der Fernbedienung oder blendet sie aus. Eine ausgeblendete Seite wird von der Fernbedienung entfernt: Sie zeigt nichts, ihre Variablen werden nicht aktualisiert und Übersichtsseiten überspringen sie. Zeigt die Fernbedienung sie gerade an, erscheint die nächste Seite.",
+      "fields": {
+        "page_id": {
+          "name": "Seite",
+          "description": "Die ID der Seite."
+        },
+        "visible": {
+          "name": "Sichtbar",
+          "description": "„true“ zeigt die Seite, „false“ blendet sie aus, „toggle“ schaltet um."
+        }
+      }
     }
   },
   "exceptions": {
@@ -286,6 +300,9 @@
     },
     "refresh_failed": {
       "message": "Aktualisieren der dynamischen Quellen fehlgeschlagen für: {devices}"
+    },
+    "page_not_found": {
+      "message": "Auf diesem Gerät gibt es keine Seite {page_id}."
     }
   },
   "issues": {
@@ -401,6 +418,13 @@
         "fr": "Français",
         "it": "Italiano",
         "es": "Español"
+      }
+    },
+    "page_visibility": {
+      "options": {
+        "true": "Einblenden",
+        "false": "Ausblenden",
+        "toggle": "Umschalten"
       }
     }
   }

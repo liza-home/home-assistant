@@ -42,7 +42,8 @@ from ..shared.assignment import (
     ASSIGNMENT_REPEAT_KEY,
     name_is_user_written,
 )
-from .const import PAGE_SUBPAGE_KEY, is_subpage
+from .const import PAGE_HIDDEN_KEY, PAGE_HIDDEN_VIA_KEY, PAGE_SUBPAGE_KEY, is_own_hidden, is_subpage
+from .page_links import hidden_via_ids
 from ..shared.i18n import button_tooltips, translate_ref
 from ..shared.tooltips import STATE_TOOLTIP, TRANSLATE_STATE_RE
 from ..config.page_templates import async_load_template, template_bindings, load_template
@@ -750,6 +751,8 @@ class LizaRemoteStore:
             data["default_color"] = default_color
         if is_subpage(page_meta):
             data[PAGE_SUBPAGE_KEY] = True
+        if is_own_hidden(page_meta):
+            data[PAGE_HIDDEN_KEY] = True
         if clean_buttons:
             data["buttons"] = clean_buttons
         return data
@@ -768,6 +771,8 @@ class LizaRemoteStore:
             meta["default_color"] = default_color
         if is_subpage(raw):
             meta[PAGE_SUBPAGE_KEY] = True
+        if is_own_hidden(raw):
+            meta[PAGE_HIDDEN_KEY] = True
         if template and isinstance(template, dict):
             meta["template"] = template
         buttons = buttons if isinstance(buttons, dict) else {}
@@ -832,7 +837,8 @@ class LizaRemoteStore:
                 if pid in page_map:
                     ordered.append(page_map.pop(pid))
             ordered.extend(
-                page_map[pid] for pid in sorted(page_map) if is_subpage(page_map[pid])
+                page_map[pid] for pid in sorted(page_map)
+                if is_subpage(page_map[pid]) or is_own_hidden(page_map[pid])
             )
             pages = ordered
         else:
@@ -1119,7 +1125,15 @@ class LizaRemoteStore:
         """
         await self._ensure_loaded(device_id)
         data = self._data.get(device_id, {})
-        return [dict(p) if isinstance(p, dict) else p for p in data.get("pages", [])]
+        pages = [dict(p) if isinstance(p, dict) else p for p in data.get("pages", [])]
+        # Only a hidden page can hide a subpage, so most reads scan nothing.
+        via = hidden_via_ids(pages, data.get("assignments", {})) if any(is_own_hidden(p) for p in pages) else set()
+        for page in pages:
+            if isinstance(page, dict):
+                page.pop(PAGE_HIDDEN_VIA_KEY, None)
+                if page.get("id") in via:
+                    page[PAGE_HIDDEN_VIA_KEY] = True
+        return pages
 
     async def async_set_page_order(self, device_id: str, pages: list[dict[str, Any]]) -> None:
         """Persist a new page order without rewriting the page files.

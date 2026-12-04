@@ -24,6 +24,7 @@ from ...shared.logs import device_id_logger
 from ..blueprint import async_get_blueprint
 from ..const import (
     EMPTY_BUTTON,
+    PAGE_HIDDEN_KEY,
     PAGE_ID_SCHEMA,
     PAGE_SUBPAGE_KEY,
     PAGES_SCHEMA,
@@ -274,6 +275,7 @@ async def ws_set_pages(hass: HomeAssistant, connection: websocket_api.ActiveConn
     vol.Optional("title"): str,
     vol.Optional("default_color"): str,
     vol.Optional(PAGE_SUBPAGE_KEY): bool,
+    vol.Optional(PAGE_HIDDEN_KEY): bool,
 })
 @require_device_access
 @websocket_api.async_response
@@ -292,7 +294,7 @@ async def ws_update_page(hass: HomeAssistant, connection: websocket_api.ActiveCo
     store = get_store(hass)
     # Written whether true or false: the store only keeps the subpage key when
     # it is true, so clearing it is how a page becomes a main page again.
-    fields = {key: msg[key] for key in ("title", "default_color", PAGE_SUBPAGE_KEY) if key in msg}
+    fields = {key: msg[key] for key in ("title", "default_color", PAGE_SUBPAGE_KEY, PAGE_HIDDEN_KEY) if key in msg}
     try:
         pages = await store.async_update_page(device_id, page_id, fields)
     except Exception as err:

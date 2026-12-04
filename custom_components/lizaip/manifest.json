@@ -23,7 +23,7 @@
     "fonttools>=4.50.0",
     "brotli>=1.1.0"
   ],
-  "version": "2026.12.0",
+  "version": "2026.12.1b1",
   "zeroconf": [
     {
       "type": "_lizaip._tcp.local."

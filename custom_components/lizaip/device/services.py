@@ -38,7 +38,11 @@ from ..runtime import (
     find_store,
     is_ir_entry,
 )
+from ..shared.authorship import as_system
 from ..shared.logs import device_logger
+from ..config.const import PAGE_HIDDEN_KEY, is_own_hidden
+from ..config.events import fire_config_changed
+from ..config.page_templates.refresh import async_refresh_page
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -191,6 +195,54 @@ def async_register_services(hass: HomeAssistant) -> None:
             schema=vol.Schema({
                 vol.Required("entity_id"): cv.entity_ids,
                 vol.Required("app_id"): cv.string,
+            }),
+        )
+
+    async def _handle_set_page_visibility(call: ServiceCall) -> None:
+        """Show or hide one page of the targeted remotes."""
+        page_id: int = call.data["page_id"]
+        visible: Any = call.data["visible"]
+        store = find_store(hass)
+        selected = _selected_entry_ids(hass, call.data)
+        entries = [
+            e for e in hass.config_entries.async_entries(DOMAIN)
+            if selected is None or e.entry_id in selected
+        ]
+        if store is None or not entries:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_devices")
+
+        for entry in entries:
+            device_id = entry_device_id(entry)
+            pages = await store.async_get_pages(device_id) if device_id else []
+            page = next((p for p in pages if p["id"] == page_id), None)
+            if device_id is None or page is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="page_not_found",
+                    translation_placeholders={"page_id": str(page_id)},
+                )
+            hide = not is_own_hidden(page) if visible == "toggle" else not visible
+            if hide == is_own_hidden(page):
+                continue
+            with as_system():
+                await store.async_update_page(device_id, page_id, {PAGE_HIDDEN_KEY: hide})
+            fire_config_changed(hass, entry.entry_id)
+            if not hide:
+                await async_refresh_page(hass, device_id, page_id)
+
+    if not hass.services.has_service(DOMAIN, "set_page_visibility"):
+        hass.services.async_register(
+            DOMAIN,
+            "set_page_visibility",
+            _handle_set_page_visibility,
+            schema=vol.Schema({
+                vol.Optional("entity_id"): cv.entity_ids,
+                vol.Optional("device_id"): cv.ensure_list,
+                vol.Optional("area_id"): cv.ensure_list,
+                vol.Optional("floor_id"): cv.ensure_list,
+                vol.Optional("label_id"): cv.ensure_list,
+                vol.Required("page_id"): vol.All(vol.Coerce(int), vol.Range(min=1)),
+                vol.Required("visible"): vol.Any(cv.boolean, "toggle"),
             }),
         )
 

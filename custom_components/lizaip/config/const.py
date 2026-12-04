@@ -125,6 +125,27 @@ def is_subpage(page: Any) -> bool:
     return bool(page.get(PAGE_SUBPAGE_KEY)) if isinstance(page, dict) else False
 
 
+# A page kept in the store but taken off the remote: it is not sent to the
+# device, so it has no slot, no variables and no `goto_page` target. Set from the
+# editor or by the `set_page_visibility` action; `page_order.yaml` keeps it.
+PAGE_HIDDEN_KEY = "hidden"
+
+
+# Set on the pages the store hands out, never stored: a subpage whose only
+# ways in are hidden pages is hidden with them, and shown again with them.
+PAGE_HIDDEN_VIA_KEY = "hidden_via"
+
+
+def is_own_hidden(page: Any) -> bool:
+    """True when *page* itself is marked hidden, whatever links to it."""
+    return bool(page.get(PAGE_HIDDEN_KEY)) if isinstance(page, dict) else False
+
+
+def is_hidden(page: Any) -> bool:
+    """True when *page* is off the remote: marked hidden, or only reached through hidden pages."""
+    return is_own_hidden(page) or (bool(page.get(PAGE_HIDDEN_VIA_KEY)) if isinstance(page, dict) else False)
+
+
 # ---------------------------------------------------------------------------
 # Payload identity
 # ---------------------------------------------------------------------------

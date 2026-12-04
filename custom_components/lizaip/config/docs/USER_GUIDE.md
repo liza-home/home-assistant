@@ -16,6 +16,7 @@ support), see [`README.md`](https://github.com/liza-home/home-assistant/blob/mai
 - [What can you do](#what-can-you-do)
   - [Linking to a remote, a page or a button](#linking-to-a-remote-a-page-or-a-button)
   - [Define pages](#define-pages)
+  - [Showing and hiding a page](#showing-and-hiding-a-page)
   - [Assigning actions to buttons](#assigning-actions-to-buttons)
   - [Let an AI assistant build pages](#let-an-ai-assistant-build-pages)
   - [Config (gear tab)](#config-gear-tab)
@@ -307,6 +308,46 @@ With no button selected, the card for that page shows **Page settings** — its
 [How to use mdi, text, media](#how-to-use-mdi-text-media) below).
 
 ![Editing a page title — here set to `logo:sonos ${_device}`](images/page-title-editor.png)
+
+### Showing and hiding a page
+
+A hidden page is taken off the remote: it is not sent to the device, so it does not
+appear when swiping and a button cannot lead to it. Nothing about it is calculated while
+it is hidden — its [variables](#how-to-use-variables-with-examples) are not evaluated or
+updated, and the table of contents and other overview pages leave it out. The page and
+its buttons stay stored in Home Assistant; showing it again sends it back and refreshes
+its variables at once. If the remote is showing the page when it is hidden, it moves to
+the next visible page (else the one before).
+
+**In the editor:** right-click a page in the strip (long-press on a phone) and choose
+**Hide page** or **Show page**. A hidden page is dimmed and carries an eye badge, so you
+can see its state at a glance.
+
+**Subpages follow their main page.** A [subpage](#showing-and-hiding-a-page) that is opened
+only from hidden pages is hidden with them and comes back when one of them is shown (or
+when another visible page links to it). The editor dims such a subpage too; to keep it
+independent, link it from a page that stays visible.
+
+**From an automation:** use `lizaip.set_page_visibility`. `visible` is `true`, `false`
+or `toggle`; the page id is listed in the panel. The editor and the automation change the
+same setting, so each sees what the other did.
+
+```yaml
+automation:
+  - alias: "Garden page only while at home"
+    triggers:
+      - trigger: state
+        entity_id: person.me
+    actions:
+      - action: lizaip.set_page_visibility
+        target:
+          device_id: 0123456789abcdef0123456789abcdef
+        data:
+          page_id: 4
+          visible: "{{ is_state('person.me', 'home') }}"
+```
+
+Hiding every page leaves the remote with none. Hidden pages count toward the page limit.
 
 ### Assigning actions to buttons
 
@@ -1626,7 +1667,7 @@ A button that shows what plays next on a Sonos speaker adds a
 
 ### Actions
 
-The actions the integration adds (`lizaip.goto_page`, `lizaip.send_ir`,
+The actions the integration adds (`lizaip.goto_page`, `lizaip.set_page_visibility`, `lizaip.send_ir`,
 `lizaip.launch_app`, `lizaip.refresh_dynamic_sources`, `lizaip.firmware_update`) are
 listed with their fields in the
 [Actions section of `README.md`](https://github.com/liza-home/home-assistant/blob/main/README.md#actions).

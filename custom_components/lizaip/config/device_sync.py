@@ -35,7 +35,8 @@ from ..device.protocol import (
 from ..runtime import entry_connection, entry_device_id
 from ..data import lizaip_data
 from ..shared.logs import device_logger
-from .const import is_subpage
+from ..action_controller import get_current_page
+from .const import is_hidden, is_subpage
 from .welcome_page import async_effective_pages
 from .events import fire_device_synced
 from .page_payload import build_page_payload, build_sync_context, compute_page_hash
@@ -393,6 +394,8 @@ async def _sync_config_to_device(
         assignments=effective.assignments,
     )
     for page_config in pages:
+        if is_hidden(page_config):
+            continue
         # page_id is a 32-bit unsigned integer, 1…4294967295 (PROTOCOL.md §3).
         # Skip anything invalid (e.g. a hand-edited YAML file) rather than letting
         # one bad page abort the whole sync with a protocol error.
@@ -433,6 +436,8 @@ async def _sync_config_to_device(
         if desired_hash_map[pid] != device_hash_map.get(pid)
     }
     order_changed = device_main_pages != main_page_ids
+    shown = get_current_page(entry.entry_id)
+    old_order = list(device_main_pages)
     # A page whose write went unanswered may be on the device although it is
     # not in the cache; once it leaves the config it is removed all the same.
     unsure = conn.page_cache.unsure
@@ -690,6 +695,7 @@ async def _sync_config_to_device(
         _note_sync_failure(entry, conn, order_error)
         return False
 
+    await _leave_vanished_page(entry, conn, shown, old_order, main_page_ids, log)
     _note_sync_success(hass, entry, conn)
     log.info("Page sync complete (%d page(s) written)", total)
     return True
@@ -906,7 +912,7 @@ async def async_push_variable_pages(
     pushed = False
     for page_id in sorted(page_ids):
         page_config = by_id.get(page_id)
-        if page_config is None:
+        if page_config is None or is_hidden(page_config):
             continue
         # A reconnect drops the whole cache, so a copy that is there is a copy
         # the device is known to hold.
@@ -935,3 +941,27 @@ async def async_push_variable_pages(
         queue.schedule(
             lambda coro: entry.async_create_background_task(hass, coro, "lizaip_variable_push"),
         )
+
+
+async def _leave_vanished_page(
+    entry: ConfigEntry, conn: Any, shown: int | None,
+    old_order: list[int], new_order: list[int], log: Any,
+) -> None:
+    """Move the remote off a page this sync took away (a page just hidden).
+
+    The next page of the old swipe order that is still there, else the one
+    before it, else the first page left.
+    """
+    desired = set(conn.page_cache.pages or ())
+    if shown is None or shown in desired or not new_order:
+        return
+    target = new_order[0]
+    if shown in old_order:
+        at = old_order.index(shown)
+        after = [p for p in old_order[at + 1:] if p in new_order]
+        before = [p for p in reversed(old_order[:at]) if p in new_order]
+        target = (after or before or new_order)[0]
+    try:
+        await conn.goto_page(target)
+    except Exception as err:
+        log.debug("Could not move the remote off hidden page %s: %s", shown, err)

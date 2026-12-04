@@ -25,6 +25,7 @@ from homeassistant.core import HomeAssistant
 from ..device.protocol import is_valid_page_id
 from ..runtime import entry_device_id
 from ..shared.logs import device_logger
+from .const import is_hidden
 from .welcome_page import async_effective_pages
 from .page_payload import build_page_payload, build_sync_context
 
@@ -51,10 +52,12 @@ async def async_page_payloads(
     effective = await async_effective_pages(hass, entry)
     pages = effective.pages
     wanted = [p for p in pages if is_valid_page_id(p.get("id", 1))]
-    if len(wanted) != len(pages):
+    invalid = len(pages) - len(wanted)
+    wanted = [p for p in wanted if not is_hidden(p)]
+    if invalid:
         device_logger(_LOGGER, entry).warning(
             "Skipping %d stored page(s) with an invalid page_id while answering "
-            "the remote", len(pages) - len(wanted),
+            "the remote", invalid,
         )
     if page_id is not None:
         wanted = [p for p in wanted if p.get("id", 1) == page_id]

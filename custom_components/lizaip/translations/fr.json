@@ -203,6 +203,20 @@
           "description": "Le code infrarouge à émettre, encodé en base64."
         }
       }
+    },
+    "set_page_visibility": {
+      "name": "Afficher ou masquer une page",
+      "description": "Affiche une page sur la télécommande ou la masque. Une page masquée est retirée de la télécommande : elle n'affiche rien, ses variables ne sont pas mises à jour et les pages de synthèse l'ignorent. Si la télécommande l'affiche, la page suivante apparaît.",
+      "fields": {
+        "page_id": {
+          "name": "Page",
+          "description": "L'id de la page."
+        },
+        "visible": {
+          "name": "Visible",
+          "description": "« true » affiche la page, « false » la masque, « toggle » l'inverse."
+        }
+      }
     }
   },
   "exceptions": {
@@ -286,6 +300,9 @@
     },
     "refresh_failed": {
       "message": "Échec de l'actualisation des sources dynamiques pour : {devices}"
+    },
+    "page_not_found": {
+      "message": "There is no page {page_id} on this device."
     }
   },
   "issues": {
@@ -401,6 +418,13 @@
         "fr": "Français",
         "it": "Italiano",
         "es": "Español"
+      }
+    },
+    "page_visibility": {
+      "options": {
+        "true": "Afficher",
+        "false": "Masquer",
+        "toggle": "Inverser"
       }
     }
   }

@@ -44,6 +44,7 @@
     "reload": "mdi:refresh",
     "goto_page": "mdi:arrow-right",
     "launch_app": "mdi:application-export",
+    "set_page_visibility": "mdi:eye-off-outline",
     "send_ir": "mdi:remote"
   }
 }

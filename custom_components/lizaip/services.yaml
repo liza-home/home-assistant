@@ -82,3 +82,28 @@ send_ir:
       example: "aGFsbG93ZWx0"
       selector:
         text:
+
+set_page_visibility:
+  # Hides a page (taken off the remote, no variables) or shows it again.
+  target:
+    entity:
+      integration: lizaip
+    primary_entities_only: false
+  fields:
+    page_id:
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 1
+          mode: box
+    visible:
+      required: true
+      default: "toggle"
+      selector:
+        select:
+          translation_key: page_visibility
+          options:
+            - "true"
+            - "false"
+            - "toggle"

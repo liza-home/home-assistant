@@ -1428,6 +1428,15 @@ export const STRINGS = {
     en: "Make main page", de: "Zu Hauptseite machen", fr: "Convertir en page principale",
     it: "Rendi pagina principale", es: "Convertir en página principal",
   },
+  // A hidden page is taken off the remote and its variables stop updating.
+  hide_page: {
+    en: "Hide page", de: "Seite ausblenden", fr: "Masquer la page",
+    it: "Nascondi pagina", es: "Ocultar página",
+  },
+  show_page: {
+    en: "Show page", de: "Seite einblenden", fr: "Afficher la page",
+    it: "Mostra pagina", es: "Mostrar página",
+  },
   // The page menu's item: the menu is already about the page, so the noun
   // is left out, as in Home Assistant's own menus.
   duplicate_page: {
@@ -2952,6 +2961,10 @@ export const STRINGS = {
   a11y_subpage: {
     en: "subpage", de: "Unterseite", fr: "sous-page",
     it: "sottopagina", es: "subpágina",
+  },
+  a11y_hidden_page: {
+    en: "hidden", de: "ausgeblendet", fr: "masquée",
+    it: "nascosta", es: "oculta",
   },
   // The name of a page with no title of its own. Was a hardcoded English
   // "Page N" inside a lang-scoped tree, so a German reader spoke it as German.

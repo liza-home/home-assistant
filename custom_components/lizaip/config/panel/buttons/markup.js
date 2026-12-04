@@ -65,9 +65,10 @@ export const ButtonsMarkupMixin = {
       // into the name itself, not the fill description, because it answers
       // "which page is this", not "what is on it".
       const subpageNote = page.subpage ? `, ${this._t("a11y_subpage")}` : '';
+      const hiddenNote = (page.hidden || page.hidden_via) ? `, ${this._t("a11y_hidden_page")}` : "";
       const spokenName = this._t("page_name_pos", {
         name: displayName, n: i + 1, m: this._pages.length,
-      }) + subpageNote;
+      }) + subpageNote + hiddenNote;
       const fillDesc = this._t("page_fill_desc", {
         filled: filledCount, total: allBtnKeys.length,
       });
@@ -106,8 +107,8 @@ export const ButtonsMarkupMixin = {
       // invisible yet focusable (2.4.7) and still hit-tested. Placed before
       // the container so the tab order reads page, delete, buttons.
       return `
-        <div class="page-thumb ${isActive ? 'active' : ''} ${page.subpage ? 'subpage' : ''}" data-page-idx="${i}" data-page-id="${this._esc(String(page.id))}" draggable="true"${groupAttrs}>
-          ${isActive ? delIcon : ''}<span id="${descId}" class="liza-sr-only">${this._esc(fillDesc)}</span>
+        <div class="page-thumb ${isActive ? 'active' : ''} ${page.subpage ? 'subpage' : ''} ${(page.hidden || page.hidden_via) ? 'hidden-page' : ''}" data-page-idx="${i}" data-page-id="${this._esc(String(page.id))}" draggable="true"${groupAttrs}>
+          ${isActive ? delIcon : ''}${(page.hidden || page.hidden_via) ? `<ha-icon class="page-thumb-hidden" icon="mdi:eye-off-outline" style="--mdc-icon-size:18px" aria-hidden="true"></ha-icon>` : ''}<span id="${descId}" class="liza-sr-only">${this._esc(fillDesc)}</span>
           <div class="pg-svg-container" data-page-idx="${i}" data-page-id="${this._esc(String(page.id))}"${pictureAttrs}></div>
         </div>`;
     }).join("");

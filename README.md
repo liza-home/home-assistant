@@ -558,6 +558,7 @@ The integration adds these actions, available in automations, scripts and
 | Action | Fields | What it does |
 |---|---|---|
 | `lizaip.goto_page` | target: a lizaIP device; `page_id` | Shows that page on the remote. The id is listed in the lizaIP panel. On a button it runs on the remote itself, without Home Assistant. |
+| `lizaip.set_page_visibility` | target: a lizaIP device; `page_id`; `visible`: `true`, `false` or `toggle` | Shows or hides a page. A hidden page is taken off the remote and its variables are no longer updated; the remote moves on if it was showing it. The panel's **Hide page** does the same. Subpages only hidden pages link to follow them. |
 | `lizaip.send_ir` | `via`: the remote; `entity_id`: a key of an IR device, **or** `ir_blob`: a base64 IR code | Has the remote transmit the key or code. |
 | `lizaip.launch_app` | `entity_id`: media players; `app_id` | Starts an app on a TV. A Samsung TV is started over its own API; any other player gets `media_player.play_media`. |
 | `lizaip.refresh_dynamic_sources` | `entry_id` (optional) | Re-reads the dynamic template pages (favourites, apps, scenes) and sends the ones that changed. Without `entry_id`, every remote is refreshed. |

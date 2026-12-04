@@ -165,6 +165,12 @@ export const STYLES_BUTTONS = `
       transform: translateX(var(--pg-shift, 0px)) scale(1.03);
     }
   }
+  /* A hidden page is off the remote; dimmed, with an eye-off badge. */
+  .page-thumb.hidden-page .pg-svg-container { opacity: 0.4; }
+  .page-thumb-hidden {
+    position: absolute; top: 4px; left: 4px; z-index: 2;
+    color: var(--primary-text-color); pointer-events: none;
+  }
   /* A subpage has the same background and border as a main page; it only
      sits lower than the main pages beside it -- the cue that it is out of the
      remote's page list. 7% of its own box, via transform rather than a

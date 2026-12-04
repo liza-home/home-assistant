@@ -15,7 +15,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from .. import optimistic
 from ..config.text_style import settings_theme, toggle_enabled
 from ..const import SIGNAL_ICON_UPDATE, SIGNAL_PREDICTED_UPDATE
-from ..config.const import step_service
+from ..config.const import is_hidden, step_service
 from ..shared.logs import device_logger
 from ..shared.i18n import get_ui_language, language_scope
 from ..shared.tokens import button_scope, page_scope
@@ -62,7 +62,7 @@ async def _index_buttons_by_entity(
     """
     index: dict[str, list[_IndexedButton]] = {}
     for page in pages:
-        if not isinstance(page, dict):
+        if not isinstance(page, dict) or is_hidden(page):
             continue
         pid = page.get("id", _DEFAULT_PAGE_ID)
         page_color = page.get("default_color", "")
