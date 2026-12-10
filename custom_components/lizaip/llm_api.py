@@ -416,9 +416,7 @@ class DescribeRemoteTool(llm.Tool):
         }
         page_id = args.get("page_id")
         if page_id is not None:
-            pages = await store_pages(hass, device_id)
-            if page_id not in {p.get("id") for p in pages}:
-                raise LizaIPToolError(f"The remote has no page {page_id}")
+            _require_page(await store_pages(hass, device_id), page_id)
             assignments = await get_store(hass).async_get_assignments(device_id, page_id) or {}
             result["page"] = {
                 "page_id": page_id,
@@ -434,6 +432,14 @@ async def store_pages(hass: HomeAssistant, device_id: str) -> list[dict[str, Any
     from .runtime import get_store
 
     return [p for p in await get_store(hass).async_get_pages(device_id) if isinstance(p, dict)]
+
+
+def _require_page(pages: list[dict[str, Any]], page_id: int) -> dict[str, Any]:
+    """Return the page dict with ``page_id``, or raise ``LizaIPToolError``."""
+    page = next((p for p in pages if p.get("id") == page_id), None)
+    if page is None:
+        raise LizaIPToolError(f"The remote has no page {page_id}")
+    return page
 
 
 class FindEntitiesTool(llm.Tool):
@@ -585,8 +591,7 @@ class UpdateButtonTool(llm.Tool):
         entry, device_id = _remote(hass, args.get("remote"))
         await _require_admin(hass, llm_context)
         page_id, slot = args["page_id"], args["slot"]
-        if page_id not in {p.get("id") for p in await store_pages(hass, device_id)}:
-            raise LizaIPToolError(f"The remote has no page {page_id}")
+        _require_page(await store_pages(hass, device_id), page_id)
 
         store = get_store(hass)
         assignments = dict(await store.async_get_assignments(device_id, page_id) or {})
@@ -647,9 +652,7 @@ class DeletePageTool(llm.Tool):
         entry, device_id = _remote(hass, args.get("remote"))
         await _require_admin(hass, llm_context)
         pages = await store_pages(hass, device_id)
-        page = next((p for p in pages if p.get("id") == args["page_id"]), None)
-        if page is None:
-            raise LizaIPToolError(f"The remote has no page {args['page_id']}")
+        page = _require_page(pages, args["page_id"])
         name = page_name(str(page.get("title") or ""), page["id"])
         if name.casefold() != args["name"].strip().casefold():
             raise LizaIPToolError(
@@ -738,6 +741,33 @@ class ListTemplatesTool(llm.Tool):
         return {"templates": result}
 
 
+def _match_template_target(
+    template_id: str,
+    kind: str,
+    targets: list[dict[str, Any]],
+    wanted_raw: str | None,
+) -> tuple[str, str]:
+    """Resolve ``(target_device, target_config_entry)`` for a template binding."""
+    if kind == "none":
+        return "", ""
+    wanted = (wanted_raw or "").strip()
+    folded = wanted.casefold()
+    matches = [
+        t for t in targets
+        if wanted and (t["target"] == wanted or t["name"].casefold() == folded)
+    ]
+    if len(matches) != 1:
+        listed = ", ".join(
+            f"{t['name']}{' (' + t['area'] + ')' if t.get('area') else ''} = {t['target']}"
+            for t in targets
+        )
+        raise LizaIPToolError(
+            f"Name one target for {template_id}: {listed or 'none available'}"
+        )
+    chosen = matches[0]["target"]
+    return (chosen, "") if kind == "device" else ("", chosen)
+
+
 class AddTemplatePageTool(llm.Tool):
     name = "lizaip_add_template_page"
     description = (
@@ -773,27 +803,9 @@ class AddTemplatePageTool(llm.Tool):
         if not template:
             raise LizaIPToolError(f"There is no template {template_id!r}")
         kind, targets = _template_targets(hass, template)
-
-        target_device = target_entry = ""
-        if kind != "none":
-            wanted = (args.get("target") or "").strip()
-            folded = wanted.casefold()
-            matches = [
-                t for t in targets
-                if wanted and (t["target"] == wanted or t["name"].casefold() == folded)
-            ]
-            if len(matches) != 1:
-                listed = ", ".join(
-                    f"{t['name']}{' (' + t['area'] + ')' if t.get('area') else ''} = {t['target']}"
-                    for t in targets
-                )
-                raise LizaIPToolError(
-                    f"Name one target for {template_id}: {listed or 'none available'}"
-                )
-            if kind == "device":
-                target_device = matches[0]["target"]
-            else:
-                target_entry = matches[0]["target"]
+        target_device, target_entry = _match_template_target(
+            template_id, kind, targets, args.get("target"),
+        )
 
         try:
             page_id = await async_create_page_from_template(
@@ -842,8 +854,7 @@ class MoveButtonTool(llm.Tool):
         page_id, source, target = args["page_id"], args["from_slot"], args["to_slot"]
         if source == target:
             raise LizaIPToolError("from_slot and to_slot are the same")
-        if page_id not in {p.get("id") for p in await store_pages(hass, device_id)}:
-            raise LizaIPToolError(f"The remote has no page {page_id}")
+        _require_page(await store_pages(hass, device_id), page_id)
 
         store = get_store(hass)
         assignments = dict(await store.async_get_assignments(device_id, page_id) or {})
@@ -902,9 +913,7 @@ class UpdatePageTool(llm.Tool):
 
         store = get_store(hass)
         pages = await store_pages(hass, device_id)
-        page = next((p for p in pages if p.get("id") == args["page_id"]), None)
-        if page is None:
-            raise LizaIPToolError(f"The remote has no page {args['page_id']}")
+        page = _require_page(pages, args["page_id"])
 
         content_changed = False
         if "name" in args or "title_icon" in args:

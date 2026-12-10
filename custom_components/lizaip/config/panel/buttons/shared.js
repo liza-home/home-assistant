@@ -541,10 +541,10 @@ export const SLIDER_VERTICAL_KEY = "slider_vertical";
 // drag behaves, `target` says what it lands on. These name the derived targets,
 // mirroring the backend's `SLIDER_TARGET_*` so the two cannot drift; neither is
 // ever stored. "Lands on whatever was last touched"…
-export const SLIDER_TARGET_LAST_TOUCHED = "last_touched";
+const SLIDER_TARGET_LAST_TOUCHED = "last_touched";
 // …and the same with an entity to drive until something is touched, differing
 // only by whether the "Default entity" field is filled.
-export const SLIDER_TARGET_LAST_TOUCHED_OR_ENTITY = "last_touched_or_entity";
+const SLIDER_TARGET_LAST_TOUCHED_OR_ENTITY = "last_touched_or_entity";
 // The one target that does *not* follow. Unspellable from this panel by design
 // — there is no Target row to write it — but honoured everywhere, so a
 // hand-written page YAML can still pin a slider that must never move.

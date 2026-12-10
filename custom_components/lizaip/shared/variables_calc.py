@@ -15,6 +15,8 @@ from contextvars import ContextVar
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 
+from .firmware import firmware_allows
+
 #: ``${sensor.x * 2 + 1}``, ``${(sensor.a + sensor.b) / 2}``,
 #: ``${round(sensor.x / 10) * 10}`` -- a calculation: numbers, variables, the
 #: operators ``+ - * / %`` (``%`` is the remainder), brackets, and ``round``,
@@ -61,11 +63,24 @@ VARIABLE_OFF_MARK: Final = "\ue000"
 _VARIABLES_ENABLED: ContextVar[bool] = ContextVar("lizaip_variables_enabled", default=True)
 
 
-def read_variables_enabled(options: object) -> bool:
-    """Whether an entry's ``options`` keep variables on.
+def split_entry_options(source: object, firmware: object = None) -> tuple[object, object]:
+    """Unpack ``(options, firmware)`` from a ConfigEntry or a plain options mapping."""
+    if hasattr(source, "options"):
+        if firmware is None:
+            firmware = (getattr(source, "data", None) or {}).get("sw_version")
+        return getattr(source, "options", None), firmware
+    return source, firmware
 
-    Off unless a real True is stored, so a remote that never chose has them off.
-    No options at all means no remote, so nothing to switch off."""
+
+def read_variables_enabled(options: object, *, firmware: object = None) -> bool:
+    """Whether an entry or its ``options`` keep variables on.
+
+    Always on for firmware ``>= 11.5.0``. Otherwise off unless a real True is
+    stored; no options at all means no remote, so nothing to switch off.
+    """
+    options, firmware = split_entry_options(options, firmware)
+    if firmware_allows(firmware, minimum="11.5.0"):
+        return True
     get = getattr(options, "get", None)
     if get is None:
         return True
@@ -85,9 +100,9 @@ def variables_enabled() -> bool:
 
 
 @contextmanager
-def variables_scope(options: object) -> Iterator[None]:
+def variables_scope(options: object, *, firmware: object = None) -> Iterator[None]:
     """Read variables as the entry with *options* has them set, inside the block."""
-    token = _VARIABLES_ENABLED.set(read_variables_enabled(options))
+    token = _VARIABLES_ENABLED.set(read_variables_enabled(options, firmware=firmware))
     try:
         yield
     finally:

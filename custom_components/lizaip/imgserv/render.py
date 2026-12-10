@@ -45,7 +45,7 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from .const import (
     FLATTEN_COLOR,
@@ -53,6 +53,7 @@ from .const import (
     PERCENT_FEATHER_FRACTION,
     PERCENT_FEATHER_MIN_ROWS,
     PERCENT_TINT_ALPHA,
+    SIZE_IDS,
     TEXT_BAND_INFO,
     TRANSPARENT,
 )
@@ -251,6 +252,33 @@ def mount(
     return rgba
 
 
+def round_unless_boxed(
+    image: Image.Image, options: Any, default: int = 100,
+) -> Image.Image:
+    """*image* with rounded corners, unless a ``box=`` cuts it into pieces.
+
+    Only a picture sized for a tile gets ``radius`` (*default* when not
+    given); any other size stays square, and so do the pieces cut by
+    ``box=``, which must meet edge to edge.
+    """
+    if options.box or (options.width, options.height) != SIZE_IDS["tile"][:2]:
+        return image
+    percent = default if options.radius is None else options.radius
+    radius = round(min(image.size) * percent / 200)
+    if radius < 1:
+        return image
+    # Drawn at 4x and shrunk, so the curve is smooth rather than stair-stepped.
+    scale = 4
+    mask = Image.new("L", (image.width * scale, image.height * scale), 0)
+    ImageDraw.Draw(mask).rounded_rectangle(
+        (0, 0, mask.width - 1, mask.height - 1), radius=radius * scale, fill=255,
+    )
+    mask = mask.resize(image.size, Image.Resampling.LANCZOS)
+    image = image.convert("RGBA")
+    image.putalpha(ImageChops.multiply(image.getchannel("A"), mask))
+    return image
+
+
 def finalize_png(
     img: Image.Image,
     keep_alpha: bool = False,
@@ -258,6 +286,8 @@ def finalize_png(
     bg_color: tuple[Any, ...] | None = None,
     crop: bool | str = False,
     bg_fade: tuple[tuple[Any, ...], ...] | None = None,
+    round_options: Any = None,
+    round_default: int = 0,
 ) -> tuple[bytes, str]:
     """Steps 2–5: crop, percent, mount, encode. **The one exit from every render path.**
 
@@ -288,6 +318,8 @@ def finalize_png(
         img = autocrop(img, TRANSPARENT)
     img = apply_percent_tint(img, percent)
     img = mount(img, bg_color, bg_fade)
+    if round_options is not None:
+        img = round_unless_boxed(img, round_options, round_default)
     return (save_png(img, keep_alpha), "image/png")
 
 
@@ -295,7 +327,6 @@ def autocrop(
     img: Image.Image,
     bg_color: tuple[Any, ...] = TRANSPARENT,
     symmetric_vertical: bool = True,
-    horizontal_only: bool = False,
     vertical_only: bool = False,
 ) -> Image.Image:
     """Step 2: crop an image to its content bounding box.
@@ -304,14 +335,10 @@ def autocrop(
     because that is what renderers leave behind. Callers cropping an image that
     already has a painted background must pass that colour instead.
 
-    *horizontal_only* (default False) keeps the original image height and only
-    crops the left/right margins.  Useful for text rendering where the caller
-    has already centred the content vertically.
-
-    *symmetric_vertical* (default True, ignored when *horizontal_only* is set)
-    equalises the vertical crop: the smaller of the top and bottom margins is
-    applied to both sides so the content stays vertically centred.  Pass
-    ``False`` to get tight cropping on both axes.
+    *symmetric_vertical* (default True) equalises the vertical crop: the
+    smaller of the top and bottom margins is applied to both sides so the
+    content stays vertically centred.  Pass ``False`` to get tight cropping on
+    both axes.
 
     *vertical_only* keeps the width and crops top and bottom by the same
     amount.
@@ -324,8 +351,6 @@ def autocrop(
     cols = mask.any(axis=0)
     x0, x1 = int(cols.argmax()), int(cols.size - cols[::-1].argmax())
 
-    if horizontal_only:
-        return img.crop((x0, 0, x1, img.height))
     if vertical_only:
         x0, x1 = 0, img.width
         symmetric_vertical = True

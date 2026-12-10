@@ -84,9 +84,11 @@ lizaip/
   imgserv/             # On-demand image rendering server
     __init__.py        # Registers HTTP endpoint at /imgserv/
     httpsocket.py      # Request handler — routes source:value URLs
+    options.py         # Query-string option parsing and validation
     render.py          # Shared rendering utilities (SVG tessellation, autocrop)
     render_mdi.py      # MDI icon rendering (SVG → PNG via Pillow)
-    render_logo.py     # Brand logo rendering (native colour or monochrome)
+    render_logo.py     # Brand logo rendering (native-colour PNG or monochrome SVG)
+    render_media.py    # Media proxy, SSRF guard, caching, and resizing
     render_custom.py    # Browser-registered icon sets (phu:, hue:, ...): store, upload, draw
     render_text.py     # Text-to-image rendering (shrink-to-fit, emoji fallback)
     const.py           # Size IDs, color names, path constants
@@ -549,8 +551,8 @@ Like fonts under `www`, these files are publicly available through HA's
 
 Two rendering modes:
 
-- **Native colour** — when no `fg`/`color` parameter is specified, the logo is rendered
-  with its original colours (PNG preferred, or SVG via `cairosvg` if installed).
+- **Native colour** — when no `fg`/`color` parameter is specified, a PNG logo is rendered
+  with its original colours (SVG logos render monochrome).
 - **Monochrome** — when `fg` is specified, the logo SVG paths are rendered in that colour.
 
 `mode` alone does not count as asking for a colour — it only supplies a default
@@ -566,9 +568,6 @@ imgserv://logo:sonos?size=tile&fg=white&alpha=1   # monochrome, transparent
 **Available logos:** `android`, `appletv`, `disney`, `dreame`, `firetv`, `hue`, `knx`, `lg`, `loxone`, `netflix`, `prime`, `roku`, `samsung`, `sonos`, `sony`, `spotify`, `unifi`, `youtube`
 (`android`, `appletv`, `firetv`, `lg`, `roku`, `samsung` and `sony` are from [Simple Icons](https://simpleicons.org), CC0;
 the marks themselves remain their owners' trademarks)
-
-> **Tip:** Install `cairosvg` (`pip install cairosvg`) for best native-colour SVG rendering.
-> Without it, SVG logos fall back to monochrome when no PNG variant exists.
 
 #### `text:<content>` — Text rendering
 
@@ -922,8 +921,10 @@ page titles (`title` of a page) accept `${domain.object_id}` and
 helper for battery icons: [README.public.md → Live values on the remote](../../README.public.md#live-values-on-the-remote).
 
 - **The Variables switch** (Settings → Behaviour → Variables, option
-  `variables_enabled`). It is off by default (`DEFAULT_VARIABLES_ENABLED`): an entry
-  without the option reads as off, and a stored True or False is kept. Off, no `${…}` is read --
+  `variables_enabled`). On firmware `< 11.5.0` (or unknown), it is off by default
+  (`DEFAULT_VARIABLES_ENABLED`): an entry without the option reads as off, and a stored
+  True or False is kept. On firmware `>= 11.5.0`, variables are always enabled and the
+  switch is hidden (the update-interval slider stays visible). Off, no `${…}` is read --
   `${sensor.x}`, calculations, `history:` graphs, and `${_device…}`, `${_queue…}`,
   `${_state}`, `${_name}` alike (`variables_scope` at every page build, live repaint
   and panel preview). In page titles each variable resolves to an empty string
@@ -964,7 +965,8 @@ The device supports multiple pages of buttons. Pages are managed via the config 
 - A new page is posted without an ID and the backend mints one: `generate_page_id` returns `max(existing) + 1`. IDs are sequential, not gap-filling — a hole in the middle is never backfilled, but deleting the highest page frees its ID for the next add. The protocol's range is `1…4294967295` (0 is reserved, see `PROTOCOL.md` §3); the generator enforces the lower bound but not the upper one, so an overflow is only reachable by hand-editing a page file, and `is_valid_page_id` catches it during sync
 - Pages are synced to the device using hash-based diffing (unchanged pages are skipped)
 - **Max pages** (Settings → Device, options `max_pages_enabled`, on by default, and
-  `max_pages`, at least 1, default 20) counts every page, subpages included.
+  `max_pages`, at least 1, default 20) counts every page, subpages included. On firmware
+  `>= 11.5.0`, the limit is always disabled (unlimited) and hidden in Settings.
   `config.page_limit.page_room_error` refuses only a change that grows the count past
   the limit (`page_limit_reached`): adding, duplicating, a template and a restore. A
   paginated template adds no part past it. Pages already over it are kept and can still
@@ -1133,7 +1135,7 @@ integration is installed, its row of sections has a **Fontbook** group beside **
 showing Fontbook's own panel, where the fonts offered here are managed.
 
 **Device → Reload on page change → Send a page again when it is opened** (on by
-default). The remote keeps about 400 images and drops the oldest when it needs
+default on firmware `< 11.5.0`; always disabled and hidden on firmware `>= 11.5.0`). The remote keeps about 400 images and drops the oldest when it needs
 room; it draws a page from that cache only, so a dropped image would stay blank.
 With this on, each time the remote opens a page (and stays on it for half a
 second) Home Assistant sends it that page again, unchanged, and the remote
@@ -1856,8 +1858,6 @@ data:
 - **Browser icon sets need the panel opened once** — `phu:`, `hue:` and the like exist
   only in the browser, so their shapes reach imgserv through the config panel. A name
   nobody has saved or synced yet renders as 404 until the panel next opens.
-- **cairosvg optional** — Native-colour SVG logo rendering requires `cairosvg`. Without it,
-  SVG logos fall back to monochrome rendering.
 - **Bundled logo assets are not uniformly pre-cropped** — Several files under
   `custom_components/lizaip/assets/logos/` still contain transparent padding in the source
   image. Runtime `crop=1` trims the response, but the asset set itself is not yet normalized.

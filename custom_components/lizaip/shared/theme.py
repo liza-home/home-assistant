@@ -380,57 +380,67 @@ def _apply_tint(
     return rgba
 
 
+def _parse_palette(
+    given: Any, colors: dict[str, Any], palette: dict[str, Any], theme_id: str,
+) -> None:
+    if not isinstance(given, list):
+        return
+    ordered: dict[str, tuple[Any, ...]] = {}
+    for entry in given:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        name = name.strip().lower()
+        rgba = _hex(entry.get("hex"), theme_id, f"palette colour {name!r}")
+        if rgba is None:
+            rgba = palette.get(name)
+        if rgba is None:
+            continue
+        ordered[name] = rgba
+        # A slot of the theme's own invention is a name nothing else
+        # claims, so ``?fg=`` may have it; a built-in hue it must not.
+        # Only ``tint:`` moves those, and it moves all of them at once.
+        if name not in COLOR_NAMES:
+            colors[name] = rgba
+    if ordered:
+        palette.clear()
+        palette.update(ordered)
+
+
+def _parse_color_names(extra: Any, colors: dict[str, Any], theme_id: str) -> None:
+    if not isinstance(extra, dict):
+        return
+    for name, value in extra.items():
+        if not isinstance(name, str) or not name.strip():
+            continue
+        key = name.strip().lower()
+        # A built-in hue is what a page already written asked for by that
+        # word, so a theme may add names but not redefine those.
+        if key in COLOR_NAMES and key not in STATE_COLOR_NAMES:
+            _LOGGER.warning(
+                "theme %s: colour name %r is built in and was not changed",
+                theme_id, key,
+            )
+            continue
+        rgba = _hex(value, theme_id, f"colour name {name!r}")
+        if rgba is not None:
+            colors[key] = rgba
+
+
 def _parse_colors(
     raw: Any, colors: dict[str, Any], palette: dict[str, Any], theme_id: str = "?",
 ) -> None:
     """Apply a theme's ``colors:`` block to *colors* and *palette*."""
     if not isinstance(raw, dict):
         return
-    given = raw.get("palette")
-    if isinstance(given, list):
-        ordered: dict[str, tuple[Any, ...]] = {}
-        for entry in given:
-            if not isinstance(entry, dict):
-                continue
-            name = entry.get("name")
-            if not isinstance(name, str) or not name.strip():
-                continue
-            name = name.strip().lower()
-            rgba = _hex(entry.get("hex"), theme_id, f"palette colour {name!r}")
-            if rgba is None:
-                rgba = palette.get(name)
-            if rgba is None:
-                continue
-            ordered[name] = rgba
-            # A slot of the theme's own invention is a name nothing else
-            # claims, so ``?fg=`` may have it; a built-in hue it must not.
-            # Only ``tint:`` moves those, and it moves all of them at once.
-            if name not in COLOR_NAMES:
-                colors[name] = rgba
-        if ordered:
-            palette.clear()
-            palette.update(ordered)
+    _parse_palette(raw.get("palette"), colors, palette, theme_id)
     for name, value in state_colors_given(raw).items():
         rgba = _hex(value, theme_id, f"state colour {name!r}")
         if rgba is not None:
             colors[name] = rgba
-    extra = raw.get("names")
-    if isinstance(extra, dict):
-        for name, value in extra.items():
-            if not isinstance(name, str) or not name.strip():
-                continue
-            key = name.strip().lower()
-            # A built-in hue is what a page already written asked for by that
-            # word, so a theme may add names but not redefine those.
-            if key in COLOR_NAMES and key not in STATE_COLOR_NAMES:
-                _LOGGER.warning(
-                    "theme %s: colour name %r is built in and was not changed",
-                    theme_id, key,
-                )
-                continue
-            rgba = _hex(value, theme_id, f"colour name {name!r}")
-            if rgba is not None:
-                colors[key] = rgba
+    _parse_color_names(raw.get("names"), colors, theme_id)
 
 
 def _parse_emoji(raw: Any) -> str:

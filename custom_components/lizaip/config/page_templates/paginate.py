@@ -198,6 +198,62 @@ async def _async_count(
     return len(result.items)
 
 
+def _part_links(
+    ids_by_name: dict[str, int],
+    name: str,
+    part_ids: list[int],
+    part: int,
+) -> dict[str, int]:
+    """Build navigation link targets for one part in a paginated set."""
+    links = dict(ids_by_name)
+    links[name] = part_ids[part - 1]
+    if part < len(part_ids):
+        links[NEXT_PART] = part_ids[part]
+    if part > 1:
+        links[PREVIOUS_PART] = part_ids[part - 2]
+    return links
+
+
+async def _async_store_new_parts(
+    hass: HomeAssistant,
+    entry_id: str,
+    device_id: str,
+    store: Any,
+    template_id: str,
+    template: dict[str, Any],
+    name: str,
+    target: dict[str, Any],
+    instance: int,
+    parts: list[dict[str, Any]],
+    new: list[ComposedPage],
+    count: int,
+    variables: bool,
+) -> None:
+    """Persist newly added parts and link their instance id on the first part."""
+    if "instance" not in _meta(parts[0]):
+        # Its parts join it, so deleting it takes them along.
+        stored = await store.async_get_pages(device_id)
+        for page in stored:
+            if page.get("id") == parts[0]["id"]:
+                page["template"] = {**page["template"], "instance": instance}
+        await store.async_set_pages(device_id, stored)
+    from ..template_writes import async_store_template_pages
+
+    await async_store_template_pages(
+        hass, entry_id, device_id, template_id, template, new,
+        target_entity=str(target.get("entity_id") or ""),
+        target_device=str(target.get("device") or ""),
+        target_config_entry=str(target.get("config_entry") or ""),
+        instance=instance,
+        insert_after=parts[-1]["id"],
+        variables=variables,
+    )
+    _LOGGER.debug(
+        "%s page %r: %d items, added part(s) %s",
+        template_id, name, count, [p.part for p in new],
+    )
+
+
 async def _async_fit(
     hass: HomeAssistant,
     entry_id: str,
@@ -263,17 +319,12 @@ async def _async_fit(
     first_name = next(iter(dict(template_pages(template_id, template))), "")
     entry = hass.config_entries.async_get_entry(entry_id) if getattr(hass, "config_entries", None) else None
     variables = (_meta(parts[0]).get(TEMPLATE_VARIABLES_KEY) is not False
-                 and read_variables_enabled(getattr(entry, "options", None)))
+                 and read_variables_enabled(entry))
 
     async def compose(part: int) -> ComposedPage:
-        links = dict(ids_by_name)
-        links[name] = part_ids[part - 1]
-        if part < len(part_ids):
-            links[NEXT_PART] = part_ids[part]
-        if part > 1:
-            links[PREVIOUS_PART] = part_ids[part - 2]
         return await async_compose_part(
-            hass, template_id, template, name, page_def, links,
+            hass, template_id, template, name, page_def,
+            _part_links(ids_by_name, name, part_ids, part),
             part=part, first=name == first_name,
             target_entity=target_entity, domain_entities=domain_entities,
             target_config_entry=str(target.get("config_entry") or ""),
@@ -282,28 +333,10 @@ async def _async_fit(
 
     # New parts first, after the last one there is.
     new = [await compose(part) for part in range(len(parts) + 1, wanted + 1)]
-    if new and "instance" not in _meta(parts[0]):
-        # Its parts join it, so deleting it takes them along.
-        stored = await store.async_get_pages(device_id)
-        for page in stored:
-            if page.get("id") == parts[0]["id"]:
-                page["template"] = {**page["template"], "instance": instance}
-        await store.async_set_pages(device_id, stored)
     if new:
-        from ..template_writes import async_store_template_pages
-
-        await async_store_template_pages(
-            hass, entry_id, device_id, template_id, template, new,
-            target_entity=target_entity,
-            target_device=str(target.get("device") or ""),
-            target_config_entry=str(target.get("config_entry") or ""),
-            instance=instance,
-            insert_after=parts[-1]["id"],
-            variables=variables,
-        )
-        _LOGGER.debug(
-            "%s page %r: %d items, added part(s) %s",
-            template_id, name, count, [p.part for p in new],
+        await _async_store_new_parts(
+            hass, entry_id, device_id, store, template_id, template, name,
+            target, instance, parts, new, count, variables,
         )
 
     # Then the links of the parts that were there: a new neighbour, or none --

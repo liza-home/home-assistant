@@ -31,7 +31,7 @@ from .const import (
     TEXT_BAND_INFO,
     TRANSPARENT,
 )
-from .fonts import find_font, font_has_all_glyphs, open_font, resolve_font_path
+from .fonts import font_has_all_glyphs, open_font, resolve_font_path
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -45,10 +45,14 @@ TEXT_PADDING = 2
 # the device, so letting the picture stay too wide is the better failure.
 MIN_FIT_FONT_SIZE = 14
 
-# Keep underscore aliases so existing tests that import the private names
-# continue to work without changes.
-_find_font = find_font
-_font_has_all_glyphs = font_has_all_glyphs
+
+def next_fit_size(size: int, budget: int, measured: int, min_size: int) -> int:
+    """Next smaller font size aimed at *budget* / *measured*, never standing still.
+
+    Rounding ``int(size * budget / measured)`` can otherwise equal ``size``
+    when the overrun is small, so we always step down by at least one.
+    """
+    return max(min_size, min(size - 1, int(size * budget / max(measured, 1))))
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────
@@ -203,8 +207,6 @@ def _render_color_emoji(cluster: str, target_h: int, color_font: ImageFont.FreeT
 _ZWJ = 0x200D
 _VS16 = 0xFE0F
 _KEYCAP = 0x20E3
-_TAG_BASE = 0xE0001
-_TAG_END = 0xE007F
 
 
 def _is_regional_indicator(cp: int) -> bool:
@@ -288,7 +290,7 @@ def _line(path: str | None, height: int, requested: int) -> tuple[int, int, int,
         up, down = _extents(_load_font(path, size))
         if up + down <= height or size == 1:
             break
-        size = min(size - 1, max(1, int(size * height / max(up + down, 1))))
+        size = next_fit_size(size, height, up + down, 1)
     top = max(0, (height - up - down) // 2)
     return size, top, top + up, min(height, top + up + down)
 
@@ -456,17 +458,6 @@ def _render_text(
     return img
 
 
-def text_baseline(
-    text: str,
-    height: int,
-    font_size: int | None = None,
-    font_id: str | None = None,
-    fonts_dir: str | None = None,
-) -> int:
-    """The line *text* sits on in what `render_text` draws; the same for any text."""
-    return text_line(height, font_size, font_id, fonts_dir)[1]
-
-
 def render_text_fitted(
     text: str,
     width: int,
@@ -495,8 +486,6 @@ def render_text_fitted(
     img = _render_text(text, height, fg_color, font_size, fonts)
     size = font_size or height
     while width > 0 and img.width > width and size > min_size:
-        # Aim straight at the ratio that would fit, but always move by at
-        # least one step: rounding could otherwise stand still forever.
-        size = max(min_size, min(size - 1, int(size * width / img.width)))
+        size = next_fit_size(size, width, img.width, min_size)
         img = _render_text(text, height, fg_color, size, fonts)
     return img

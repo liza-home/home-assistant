@@ -119,6 +119,10 @@ def split_option_query(value: str) -> tuple[str, str]:
     return head, "&".join(kept)
 
 
+#: A bare ``text:`` prefix left right before a variable mark (e.g. ``logo:hue text:\ue000``).
+_TRAILING_TEXT_PREFIX_RE: Final = re.compile(r"(?:^|\s)text:$")
+
+
 def show_variable_marks(text: Any) -> Any:
     """*text* with each switched-off variable drawn as `VARIABLE_OFF_TEXT_ICON`.
 
@@ -127,10 +131,12 @@ def show_variable_marks(text: Any) -> Any:
         return text
     body, query = split_option_query(text)
     first, *rest = body.split(VARIABLE_OFF_MARK)
-    parts = [first.strip()] if first.strip() else []
+    first = _TRAILING_TEXT_PREFIX_RE.sub("", first.strip()).strip()
+    parts = [first] if first else []
     for words in rest:
         parts.append(VARIABLE_OFF_TEXT_ICON)
-        if words := words.strip():
+        words = _TRAILING_TEXT_PREFIX_RE.sub("", words.strip()).strip()
+        if words:
             is_part = is_address(words) or names_a_source(words)
             parts.append(words if is_part else "text:" + words.replace("?", "%3F"))
     return " ".join(parts) + (f"?{query}" if query else "")
@@ -355,9 +361,16 @@ def resolve_icon_url(
             return _media_url(icon, size, pct, radius)
         if icon.startswith("media:"):
             # The value is a URL in its own right — encode it so its query survives.
-            return _media_url(icon[len("media:"):], size, pct, radius)
+            raw_media = icon[len("media:"):]
+            media_target, _ = split_media_options(raw_media)
+            if not media_target.strip():
+                return ""
+            return _media_url(raw_media, size, pct, radius)
         if not names_a_source(icon):
             return resolve_icon_url(_words_source(icon), size, color, percent, theme, radius)
+        icon = _drop_empty_parts(icon)
+        if not icon:
+            return ""
     # Something imgserv draws: an icon, words, a logo, a graph, or several
     # parts with a picture among them (each picture encoded on its own, so its
     # query stays its own). The value may carry its own query
@@ -510,6 +523,19 @@ def _size_part(icon: str, size: str) -> str:
     carrying both reads like a bug to whoever next looks at the traffic.
     """
     return "" if re.search(r"[?&]size=", icon) else f"size={size}"
+
+
+def _drop_empty_parts(icon: str) -> str:
+    """Drop source parts with an empty payload (e.g. ``text:`` or ``mdi:``)."""
+    body, query = split_option_query(icon)
+    parts = split_source_parts(body)
+    kept = [p for p in parts if not (names_a_source(p) and not p.partition(":")[2].strip())]
+    if len(kept) == len(parts):
+        return icon
+    if not kept:
+        return ""
+    joined = " ".join(kept)
+    return f"{joined}?{query}" if query else joined
 
 
 def _words_source(words: str) -> str:

@@ -1,9 +1,8 @@
 """Logo renderer - bundled logos and SVG/PNG files from ``www/logos``.
 
-Supports three rendering modes:
+Supports two rendering modes:
   1. **Native-colour PNG** - if a ``.png`` exists, serve it directly.
-  2. **Native-colour SVG** via ``cairosvg`` - if installed.
-  3. **Monochrome SVG** - parse ``<path>``/``<circle>`` and render with
+  2. **Monochrome SVG** - parse ``<path>``/``<circle>`` and render with
      ``fg_color`` using the shared SVG engine.
 
 Before any of that, the *shape* is chosen: a brand that ships both an upright
@@ -17,8 +16,6 @@ once, in ``finalize_png``, and not here.
 """
 from __future__ import annotations
 
-import importlib
-import io
 import logging
 import math
 import re
@@ -103,7 +100,7 @@ def render_logo(
     """Render a user-provided or bundled logo and return the image.
 
     When *native_color* is ``True`` the original colours are preserved
-    (PNG preferred, then cairosvg).  Otherwise the logo is rendered in
+    when a ``.png`` file exists.  Otherwise the logo is rendered in
     ``fg_color`` monochrome.
 
     When *prefer_native_png* is ``True`` and a ``.png`` file exists, it is
@@ -131,13 +128,6 @@ def render_logo(
 
     if not svg_path.exists():
         return None
-
-    # --- Native colour via cairosvg ---
-    if native_color:
-        result = _try_cairosvg(svg_path, width, height)
-        if result is not None:
-            return result
-        # fall through to monochrome
 
     # --- Monochrome SVG ---
     try:
@@ -240,15 +230,3 @@ def _load_png(png_path: Path, width: int, height: int) -> Image.Image | None:
     except Exception as err:
         _LOGGER.error("Logo PNG error %s: %s", png_path, err, exc_info=True)
         return None
-
-
-def _try_cairosvg(svg_path: Path, width: int, height: int) -> Image.Image | None:
-    try:
-        cairosvg = importlib.import_module("cairosvg")  # optional and untyped
-        png_data = cairosvg.svg2png(url=str(svg_path), output_width=width, output_height=height)
-        return Image.open(io.BytesIO(png_data)).convert("RGBA")
-    except ImportError:
-        _LOGGER.debug("cairosvg not available, falling back to monochrome")
-    except Exception as err:
-        _LOGGER.error("cairosvg error for %s: %s", svg_path, err, exc_info=True)
-    return None

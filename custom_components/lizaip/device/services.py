@@ -1,6 +1,7 @@
 """Service handlers for the lizaIP integration."""
 from __future__ import annotations
 
+from functools import partial
 import base64
 import binascii
 import logging
@@ -47,111 +48,171 @@ from ..config.page_templates.refresh import async_refresh_page
 _LOGGER = logging.getLogger(__name__)
 
 
+def _single(value: Any) -> Any:
+    """Unwrap a single-item or empty list from a target field."""
+    return value[0] if isinstance(value, list) and value else (None if isinstance(value, list) else value)
+
+
+async def _async_handle_firmware_update(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Push a firmware URL to one or all connected lizaIP devices."""
+    url: str = call.data["url"]
+
+    for entry in _target_entries(hass, call.data):
+        device_logger(_LOGGER, entry).info(
+            "lizaip.firmware_update: sending update request: %s", url,
+        )
+        await entry.runtime_data.connection.update_firmware(url)
+
+
+async def _async_send_blob(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Have the targeted remotes, or every remote, transmit an IR code."""
+    ir_blob = call.data["ir_blob"].strip()
+    try:
+        if not base64.b64decode(ir_blob, validate=True):
+            raise ValueError("empty")
+    except (binascii.Error, ValueError):
+        raise ServiceValidationError(
+            translation_domain=DOMAIN, translation_key="invalid_ir_blob",
+        ) from None
+    if (via := call.data.get("via")) is not None:
+        remote = _remote_of_device(hass, via)
+        if not ((conn := entry_connection(remote)) and conn.connected):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="not_connected",
+            )
+        entries = [remote]
+    else:
+        entries = _target_entries(hass, call.data)
+    for entry in entries:
+        device_logger(_LOGGER, entry).debug("lizaip.send_ir: %d bytes", len(ir_blob))
+        await entry.runtime_data.connection.send_ir(ir_blob)
+
+
+async def _async_send_key(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Have the chosen remote transmit a key of an IR device."""
+    from ..ir.page_codes import ir_device_of
+
+    device_id, key = _single(call.data.get("device_id")), call.data.get("key")
+    if (button := _single(call.data.get("entity_id"))) is not None:
+        reg = er.async_get(hass).async_get(button)
+        if reg is None or reg.platform != DOMAIN or reg.domain != "button" or not reg.device_id:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="ir_not_an_ir_device",
+                translation_placeholders={"device": button},
+            )
+        device_id, key = reg.device_id, reg.original_name
+    if device_id is None or key is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="ir_not_an_ir_device",
+            translation_placeholders={"device": str(device_id)},
+        )
+    device = ir_device_of(hass, device_id)
+    if device is None:
+        raise ServiceValidationError(
+            translation_domain=DOMAIN,
+            translation_key="ir_not_an_ir_device",
+            translation_placeholders={"device": device_id},
+        )
+    if (via := call.data.get("via")) is not None:
+        remote = _remote_of_device(hass, via)
+    else:
+        chosen = hass.config_entries.async_get_entry(call.data.get("config_entry_id", ""))
+        if chosen is None or chosen.domain != DOMAIN or is_ir_entry(chosen):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="not_a_remote",
+            )
+        remote = chosen
+    await async_send_key(hass, device, key, remote, call.context)
+
+
+async def _async_handle_send_ir(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Transmit an IR code: the ``ir_blob`` given, else a key of an IR device."""
+    if call.data.get("ir_blob") is not None:
+        await _async_send_blob(hass, call)
+    else:
+        await _async_send_key(hass, call)
+
+
+async def _async_handle_launch_app(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Start an app on a TV.
+
+    A Samsung TV from 2022 on drops the launch Home Assistant's integration
+    sends, so it is started over the TV's REST API; any other player gets
+    ``media_player.play_media`` with an ``app``.
+    """
+    from ..config.page_templates.tv_platform.samsung_tv import launch, samsung_host
+
+    app_id = call.data["app_id"]
+    for entity_id in call.data["entity_id"]:
+        if host := samsung_host(hass, entity_id):
+            if not await launch(hass, host, app_id):
+                raise HomeAssistantError(
+                    translation_domain=DOMAIN,
+                    translation_key="app_not_started",
+                    translation_placeholders={"entity_id": entity_id, "app_id": app_id},
+                )
+            continue
+        await hass.services.async_call(
+            "media_player", "play_media",
+            {"entity_id": entity_id, "media_content_id": app_id, "media_content_type": "app"},
+            blocking=True, context=call.context,
+        )
+
+
+async def _async_handle_set_page_visibility(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Show or hide one page of the targeted remotes."""
+    page_id: int = call.data["page_id"]
+    visible: Any = call.data["visible"]
+    store = find_store(hass)
+    selected = _selected_entry_ids(hass, call.data)
+    entries = [
+        e for e in hass.config_entries.async_entries(DOMAIN)
+        if selected is None or e.entry_id in selected
+    ]
+    if store is None or not entries:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_devices")
+
+    for entry in entries:
+        device_id = entry_device_id(entry)
+        pages = await store.async_get_pages(device_id) if device_id else []
+        page = next((p for p in pages if p["id"] == page_id), None)
+        if device_id is None or page is None:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="page_not_found",
+                translation_placeholders={"page_id": str(page_id)},
+            )
+        hide = not is_own_hidden(page) if visible == "toggle" else not visible
+        if hide == is_own_hidden(page):
+            continue
+        with as_system():
+            await store.async_update_page(device_id, page_id, {PAGE_HIDDEN_KEY: hide})
+        fire_config_changed(hass, entry.entry_id)
+        if not hide:
+            await async_refresh_page(hass, device_id, page_id)
+
+
 def async_register_services(hass: HomeAssistant) -> None:
     """Register all lizaIP device services.
 
     Each service guards itself rather than sharing one "did we register
     anything?" check, so calling this again still fills in whatever is missing.
     """
-
-    async def _handle_firmware_update(call: ServiceCall) -> None:
-        """Push a firmware URL to one or all connected lizaIP devices."""
-        url: str = call.data["url"]
-
-        for entry in _target_entries(hass, call.data):
-            device_logger(_LOGGER, entry).info(
-                "lizaip.firmware_update: sending update request: %s", url,
-            )
-            await entry.runtime_data.connection.update_firmware(url)
-
-    if not hass.services.has_service(DOMAIN, "firmware_update"):
-        hass.services.async_register(
-            DOMAIN,
+    services: tuple[tuple[str, Any, vol.Schema], ...] = (
+        (
             "firmware_update",
-            _handle_firmware_update,
-            schema=vol.Schema({
+            _async_handle_firmware_update,
+            vol.Schema({
                 vol.Required("url"): cv.url,
                 vol.Optional("config_entry_id"): cv.string,
             }),
-        )
-
-    async def _send_blob(call: ServiceCall) -> None:
-        """Have the targeted remotes, or every remote, transmit an IR code."""
-        ir_blob = call.data["ir_blob"].strip()
-        try:
-            if not base64.b64decode(ir_blob, validate=True):
-                raise ValueError("empty")
-        except (binascii.Error, ValueError):
-            raise ServiceValidationError(
-                translation_domain=DOMAIN, translation_key="invalid_ir_blob",
-            ) from None
-        if (via := call.data.get("via")) is not None:
-            remote = _remote_of_device(hass, via)
-            if not ((conn := entry_connection(remote)) and conn.connected):
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="not_connected",
-                )
-            entries = [remote]
-        else:
-            entries = _target_entries(hass, call.data)
-        for entry in entries:
-            device_logger(_LOGGER, entry).debug("lizaip.send_ir: %d bytes", len(ir_blob))
-            await entry.runtime_data.connection.send_ir(ir_blob)
-
-    async def _send_key(call: ServiceCall) -> None:
-        """Have the chosen remote transmit a key of an IR device."""
-        from ..ir.page_codes import ir_device_of
-
-        def single(value: Any) -> Any:
-            return value[0] if isinstance(value, list) and value else (None if isinstance(value, list) else value)
-
-        device_id, key = single(call.data.get("device_id")), call.data.get("key")
-        if (button := single(call.data.get("entity_id"))) is not None:
-            reg = er.async_get(hass).async_get(button)
-            if reg is None or reg.platform != DOMAIN or reg.domain != "button" or not reg.device_id:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="ir_not_an_ir_device",
-                    translation_placeholders={"device": button},
-                )
-            device_id, key = reg.device_id, reg.original_name
-        if device_id is None or key is None:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="ir_not_an_ir_device",
-                translation_placeholders={"device": str(device_id)},
-            )
-        device = ir_device_of(hass, device_id)
-        if device is None:
-            raise ServiceValidationError(
-                translation_domain=DOMAIN,
-                translation_key="ir_not_an_ir_device",
-                translation_placeholders={"device": device_id},
-            )
-        if (via := call.data.get("via")) is not None:
-            remote = _remote_of_device(hass, via)
-        else:
-            chosen = hass.config_entries.async_get_entry(call.data.get("config_entry_id", ""))
-            if chosen is None or chosen.domain != DOMAIN or is_ir_entry(chosen):
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN, translation_key="not_a_remote",
-                )
-            remote = chosen
-        await async_send_key(hass, device, key, remote, call.context)
-
-    async def _handle_send_ir(call: ServiceCall) -> None:
-        """Transmit an IR code: the ``ir_blob`` given, else a key of an IR device."""
-        if call.data.get("ir_blob") is not None:
-            await _send_blob(call)
-        else:
-            await _send_key(call)
-
-    if not hass.services.has_service(DOMAIN, "send_ir"):
-        hass.services.async_register(
-            DOMAIN,
+        ),
+        (
             "send_ir",
-            _handle_send_ir,
-            schema=vol.Schema({
+            _async_handle_send_ir,
+            vol.Schema({
                 vol.Optional("ir_blob"): cv.string,
                 vol.Optional("key"): cv.string,
                 vol.Optional("via"): cv.string,
@@ -160,82 +221,19 @@ def async_register_services(hass: HomeAssistant) -> None:
                 # (entity_id) / IR device (device_id) of a key.
                 **cv.TARGET_SERVICE_FIELDS,
             }),
-        )
-
-    async def _handle_launch_app(call: ServiceCall) -> None:
-        """Start an app on a TV.
-
-        A Samsung TV from 2022 on drops the launch Home Assistant's integration
-        sends, so it is started over the TV's REST API; any other player gets
-        ``media_player.play_media`` with an ``app``.
-        """
-        from ..config.page_templates.tv_platform.samsung_tv import launch, samsung_host
-
-        app_id = call.data["app_id"]
-        for entity_id in call.data["entity_id"]:
-            if host := samsung_host(hass, entity_id):
-                if not await launch(hass, host, app_id):
-                    raise HomeAssistantError(
-                        translation_domain=DOMAIN,
-                        translation_key="app_not_started",
-                        translation_placeholders={"entity_id": entity_id, "app_id": app_id},
-                    )
-                continue
-            await hass.services.async_call(
-                "media_player", "play_media",
-                {"entity_id": entity_id, "media_content_id": app_id, "media_content_type": "app"},
-                blocking=True, context=call.context,
-            )
-
-    if not hass.services.has_service(DOMAIN, "launch_app"):
-        hass.services.async_register(
-            DOMAIN,
+        ),
+        (
             "launch_app",
-            _handle_launch_app,
-            schema=vol.Schema({
+            _async_handle_launch_app,
+            vol.Schema({
                 vol.Required("entity_id"): cv.entity_ids,
                 vol.Required("app_id"): cv.string,
             }),
-        )
-
-    async def _handle_set_page_visibility(call: ServiceCall) -> None:
-        """Show or hide one page of the targeted remotes."""
-        page_id: int = call.data["page_id"]
-        visible: Any = call.data["visible"]
-        store = find_store(hass)
-        selected = _selected_entry_ids(hass, call.data)
-        entries = [
-            e for e in hass.config_entries.async_entries(DOMAIN)
-            if selected is None or e.entry_id in selected
-        ]
-        if store is None or not entries:
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="no_devices")
-
-        for entry in entries:
-            device_id = entry_device_id(entry)
-            pages = await store.async_get_pages(device_id) if device_id else []
-            page = next((p for p in pages if p["id"] == page_id), None)
-            if device_id is None or page is None:
-                raise ServiceValidationError(
-                    translation_domain=DOMAIN,
-                    translation_key="page_not_found",
-                    translation_placeholders={"page_id": str(page_id)},
-                )
-            hide = not is_own_hidden(page) if visible == "toggle" else not visible
-            if hide == is_own_hidden(page):
-                continue
-            with as_system():
-                await store.async_update_page(device_id, page_id, {PAGE_HIDDEN_KEY: hide})
-            fire_config_changed(hass, entry.entry_id)
-            if not hide:
-                await async_refresh_page(hass, device_id, page_id)
-
-    if not hass.services.has_service(DOMAIN, "set_page_visibility"):
-        hass.services.async_register(
-            DOMAIN,
+        ),
+        (
             "set_page_visibility",
-            _handle_set_page_visibility,
-            schema=vol.Schema({
+            _async_handle_set_page_visibility,
+            vol.Schema({
                 vol.Optional("entity_id"): cv.entity_ids,
                 vol.Optional("device_id"): cv.ensure_list,
                 vol.Optional("area_id"): cv.ensure_list,
@@ -244,7 +242,14 @@ def async_register_services(hass: HomeAssistant) -> None:
                 vol.Required("page_id"): vol.All(vol.Coerce(int), vol.Range(min=1)),
                 vol.Required("visible"): vol.Any(cv.boolean, "toggle"),
             }),
-        )
+        ),
+    )
+
+    for name, handler, schema in services:
+        if not hass.services.has_service(DOMAIN, name):
+            hass.services.async_register(
+                DOMAIN, name, partial(handler, hass), schema=schema,
+            )
 
     for command in enabled_commands():
         if not hass.services.has_service(DOMAIN, command.service):

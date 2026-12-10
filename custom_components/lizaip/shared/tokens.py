@@ -18,7 +18,7 @@ from .variables_calc import (
 )
 from .history import history_entities, versioned_history_image
 from ..imgserv.source_parse import split_source_parts
-from .icon_urls import is_media_source
+from .icon_urls import is_media_source, split_option_query
 from .i18n import get_ui_language, translate_inline
 from ..config.media_queue.alias import device_attribute, expand_queue_alias
 from .tooltips import DANGLING_SEPARATOR_RE, TOOLTIP_TOKEN_RE
@@ -204,11 +204,42 @@ def silence_variables(text: Any) -> Any:
     return _VARIABLE_BODY_RE.sub(VARIABLE_OFF_MARK, text)
 
 
+_URL_SCHEME_PREFIXES: Final = (
+    "http://", "https://", "ha://", "imgserv://", "local://", "data:", "/",
+)
+
+
+def _empty_word_part(words: str) -> str:
+    """Strip variable marks from *words*; return ``""`` if only query options remain."""
+    cleaned = re.sub(r" {2,}", " ", words.replace(VARIABLE_OFF_MARK, "")).strip()
+    if not cleaned:
+        return ""
+    body, query = split_option_query(cleaned)
+    body = body.strip()
+    if not body:
+        return ""
+    return f"{body}?{query}" if query else body
+
+
 def empty_variables(text: Any) -> Any:
-    """Replace variable expressions with empty strings without changing their surroundings."""
+    """Drop variable expressions from a title without leaving broken picture parts."""
     if not isinstance(text, str) or "${" not in text:
         return text
-    return _VARIABLE_BODY_RE.sub("", text)
+    if text.strip().lower().startswith(_URL_SCHEME_PREFIXES):
+        return ""
+    masked = _VARIABLE_BODY_RE.sub(lambda _m: VARIABLE_OFF_MARK, text)
+    kept: list[str] = []
+    for part in split_source_parts(masked):
+        if VARIABLE_OFF_MARK not in part:
+            kept.append(part)
+            continue
+        if part.startswith("text:"):
+            if cleaned := _empty_word_part(part[len("text:"):]):
+                kept.append(f"text:{cleaned}")
+        elif not is_media_source(part) and not part.startswith("file:"):
+            if cleaned := _empty_word_part(part):
+                kept.append(cleaned)
+    return " ".join(kept)
 
 
 def _function_value(hass: HomeAssistant | None, match: re.Match[str]) -> str:
@@ -668,6 +699,27 @@ def _silenced_part(image: str, silenced: str) -> str:
     return silenced
 
 
+def _token_allows_unit(text: str, index: int) -> bool:
+    """Whether an entity variable at *index* in an image string may include its unit."""
+    # Same as a tooltip, except inside a name: "mdi:battery-80 %" is no icon.
+    word = text[:index].split()[-1] if text[:index][-1:].strip() else ""
+    return ":" not in word or word.lower().startswith("text:")
+
+
+def _weather_icon_replacement(icon: str, text: str, start: int, whole: bool) -> str | None:
+    """Return the weather icon substitution for a token at *start*, or ``None`` if not a weather slot."""
+    # A weather condition is drawn as its icon: alone it is the whole
+    # name, after "mdi:" the slug, after "mdi:weather-" the rest of it.
+    before = text[:start].lower()
+    if whole:
+        return f"mdi:{icon}"
+    if before.endswith("mdi:weather-"):
+        return icon.removeprefix("weather-")
+    if before.endswith("mdi:"):
+        return icon
+    return None
+
+
 def resolve_image_tokens(image: Any, hass: HomeAssistant | None) -> Any:
     """*image* with its entity variables filled in, or None if one has no value.
 
@@ -704,28 +756,19 @@ def resolve_image_tokens(image: Any, hass: HomeAssistant | None) -> Any:
     # Calculations first, so what follows reads -- and counts positions in --
     # the text the entity variables actually sit in.
     text = FUNCTION_TOKEN_RE.sub(_function, image)
-    whole = ENTITY_TOKEN_RE.fullmatch(text.strip())
-
-    def _with_unit(index: int) -> bool:
-        # Same as a tooltip, except inside a name: "mdi:battery-80 %" is no icon.
-        word = text[:index].split()[-1] if text[:index][-1:].strip() else ""
-        return ":" not in word or word.lower().startswith("text:")
+    whole = bool(ENTITY_TOKEN_RE.fullmatch(text.strip()))
 
     def _value(match: re.Match[str]) -> str:
         nonlocal missing
         eid = match.group(1).lower()
         icon = None if match.group(2) else weather_condition_icon(hass, eid)
         if icon:
-            # A weather condition is drawn as its icon: alone it is the whole
-            # name, after "mdi:" the slug, after "mdi:weather-" the rest of it.
-            before = text[:match.start()].lower()
-            if whole:
-                return f"mdi:{icon}"
-            if before.endswith("mdi:weather-"):
-                return icon.removeprefix("weather-")
-            if before.endswith("mdi:"):
-                return icon
-        value = entity_token_value(hass, eid, match.group(2), _with_unit(match.start()))
+            replacement = _weather_icon_replacement(icon, text, match.start(), whole)
+            if replacement is not None:
+                return replacement
+        value = entity_token_value(
+            hass, eid, match.group(2), _token_allows_unit(text, match.start()),
+        )
         missing = missing or not value
         return value
 

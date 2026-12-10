@@ -12,7 +12,7 @@ from PIL import Image
 
 from .const import MAX_SIZE, TEXT_BAND_INFO, TRANSPARENT
 from .render import autocrop
-from .render_text import cap_height, render_text, text_baseline
+from .render_text import MIN_FIT_FONT_SIZE, cap_height, next_fit_size, render_text, text_line
 
 #: The subject's share of the *height* when a mark and its words are stacked.
 _SUBJECT_HEIGHT_SHARE = 0.62
@@ -20,10 +20,6 @@ _SUBJECT_HEIGHT_SHARE = 0.62
 #: The gap between parts, as a fraction of the short side, so a 50px tile and a
 #: 200px strip separate by the same amount visually.
 _GAP_SHARE = 0.10
-
-#: Words are not worth drawing below this. Only the stacked arrangement
-#: reaches it: a tile cannot overflow, so there the tail is cut instead.
-_MIN_FONT_SIZE = 14
 
 #: The floor for a row, which is a title strip. The device scrolls what does
 #: not fit, so a long name overflows rather than shrinking past this.
@@ -96,7 +92,7 @@ def _render_fitted_text(
     font_id: str | None,
     fonts_dir: str | None,
     emoji: str | None = None,
-    min_size: int = _MIN_FONT_SIZE,
+    min_size: int = MIN_FIT_FONT_SIZE,
 ) -> tuple[Image.Image, int]:
     """The words, shrunk until they fit *budget* pixels, then cut short, and
     the font size they ended up at.
@@ -106,8 +102,7 @@ def _render_fitted_text(
     size = max(min_size, min(font_size, height))
     img = render_text(text, budget, height, fg_color, size, font_id, fonts_dir, emoji)
     while img.width > budget > 0 and size > min_size:
-        shrunk = max(min_size, int(size * budget / img.width))
-        size = shrunk if shrunk < size else size - 1
+        size = next_fit_size(size, budget, img.width, min_size)
         img = render_text(text, budget, height, fg_color, size, font_id, fonts_dir, emoji)
 
     shortened = text
@@ -236,8 +231,7 @@ def compose_parts(
         row_w = _row_width(rendered, gap)
         if beside_a_mark or row_w <= width or size <= _MIN_TITLE_FONT_SIZE:
             break
-        shrunk = max(_MIN_TITLE_FONT_SIZE, int(size * width / row_w))
-        size = shrunk if shrunk < size else size - 1
+        size = next_fit_size(size, width, row_w, _MIN_TITLE_FONT_SIZE)
 
     if _row_width(rendered, gap) > MAX_SIZE:
         rendered = _render_row(
@@ -247,9 +241,7 @@ def compose_parts(
     band = next(
         (r.info[TEXT_BAND_INFO] for r in rendered if TEXT_BAND_INFO in r.info), None,
     )
-    baseline = band[1] if band else text_baseline(
-        items[texts[0]], height, size, font_id, fonts_dir,
-    )
+    baseline = band[1] if band else text_line(height, size, font_id, fonts_dir)[1]
     return _row(rendered, height, gap, baseline, centre=False)
 
 

@@ -79,6 +79,27 @@ def _match_state_icon(service: str, state: State, icons: IconDefaults | None = N
 # Toggle rule icons
 # ---------------------------------------------------------------------------
 
+def _active_cycle_rule(
+    assign: Mapping[str, Any],
+    entry_id: str | None,
+    page_id: int | None,
+    button_key: str | None,
+) -> dict[str, Any] | None:
+    """The cycle rule for the *next* press, or ``None`` when ordinary ladders apply."""
+    if toggle_mode(assign) is None:
+        return None
+    if entry_id is None or page_id is None or button_key is None:
+        return None
+    rules = toggle_rules(assign)
+    # The position the *next* press runs; reading never advances the cycle.
+    index = cycle_index(entry_id, page_id, button_key, len(rules))
+    # Position 0 mirrors `config`, so the ordinary ladder answers and a cycle
+    # never overrides a pinned image or card tooltip.
+    if index == 0:
+        return None
+    return rules[index]
+
+
 def toggle_icon(
     assign: Mapping[str, Any],
     state: State | None,
@@ -94,34 +115,17 @@ def toggle_icon(
 
     ``None`` means "nothing to say" and hands the question back to the ordinary
     ladder (``state_icons`` → the action library's ``states`` → the domain
-    defaults). That is the common case even for a configured toggle: rule icons
-    are optional in ``state`` mode precisely because the existing resolution
-    usually gets it right, so this must not shadow it with a blank.
+    defaults).
 
-    Two different questions share one function because callers ask it at the
-    same point in their ladder:
-
-    * ``state`` mode answers "which rule does the subject's state select", and
-      needs no identity — the state is the whole input.
-    * ``cycle`` mode answers "what will the *next* press do", which is a
-      property of this button on this page, so it needs the key triple. Without
-      it there is no position to read and the answer is ``None`` rather than a
-      guess at the first step: a caller that cannot identify the button is a
-      caller that would paint the wrong one.
+    ``cycle`` mode answers "what will the *next* press do", which is a property
+    of this button on this page, so it needs the key triple. Without it there
+    is no position to read and the answer is ``None`` rather than a guess at
+    the first step: a caller that cannot identify the button is a caller that
+    would paint the wrong one.
     """
-    if toggle_mode(assign) is None:
+    rule = _active_cycle_rule(assign, entry_id, page_id, button_key)
+    if rule is None:
         return None
-
-    rules = toggle_rules(assign)
-    if entry_id is None or page_id is None or button_key is None:
-        return None
-    # The position the *next* press runs; reading never advances the cycle.
-    index = cycle_index(entry_id, page_id, button_key, len(rules))
-    # Position 0 mirrors `config`, so the ordinary ladder answers and a cycle
-    # never overrides a pinned image.
-    if index == 0:
-        return None
-    rule = rules[index]
     # Resolve `${sensor.x}` like a button Image does; an empty variable drops
     # the value and falls through to `step_icon`.
     icon = state_icon_override(
@@ -155,25 +159,17 @@ def toggle_tooltip(
     wrong — which on a cycle step, whose service is often a bare key code, is
     most of the time.
     """
-    if toggle_mode(assign) is None:
-        return None
-
-    rules = toggle_rules(assign)
-    if entry_id is None or page_id is None or button_key is None:
-        return None
-    index = cycle_index(entry_id, page_id, button_key, len(rules))
-    # As for the icon: position 0 mirrors `config`, so the ordinary tooltip
-    # ladder answers and the card's Tooltip field is not shadowed.
-    if index == 0:
+    rule = _active_cycle_rule(assign, entry_id, page_id, button_key)
+    if rule is None:
         return None
     # Resolved like `buttons.py` does on press, so `${_state}` never shows its
     # braces; without `hass` the raw text is still better than nothing.
     if hass is None:
-        return rule_tooltip(rules[index])
+        return rule_tooltip(rule)
     # The twin of the `icon or step_icon(...)` line above: stored words
     # first, then the ones this press derives from its own step.
     return (
-        resolve_rule_tooltip(rules[index], hass, entry)
-        or step_tooltip(rules[index], hass, entry)
+        resolve_rule_tooltip(rule, hass, entry)
+        or step_tooltip(rule, hass, entry)
         or None
     )

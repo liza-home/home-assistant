@@ -128,7 +128,7 @@ async def _async_placeholder_pages(
         hass, _TEMPLATE_ID, template, page_ids,
         remote_entry=entry.entry_id,
         entry=entry,
-        variables=read_variables_enabled(getattr(entry, "options", None)),
+        variables=read_variables_enabled(entry),
     )
     if not composed:
         return EffectivePages([])

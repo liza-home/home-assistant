@@ -594,7 +594,10 @@ async def async_refresh_entry(
     # One answer per source for the whole refresh: the pages of a set (a
     # speaker's favourites over several parts) ask the same question.
     cache: dict[Any, Any] = {}
-    with variables_scope(entry_options(hass, entry_id)):
+    entries = getattr(hass, "config_entries", None)
+    entry = entries.async_get_entry(entry_id) if entries is not None else None
+    firmware = (getattr(entry, "data", None) or {}).get("sw_version")
+    with variables_scope(entry_options(hass, entry_id), firmware=firmware):
         return await _async_refresh_locked(hass, entry_id, device_id, store, page_id, cache)
 
 

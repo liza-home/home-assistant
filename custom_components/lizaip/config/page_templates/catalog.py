@@ -459,6 +459,69 @@ def favorites_kind(template: dict[str, Any]) -> str:
     return kinds.pop() if len(kinds) == 1 else ""
 
 
+def _build_template_card(
+    template_id: str,
+    fname: str,
+    data: dict[str, Any],
+    group_path: tuple[str, ...],
+    meta_by_path: dict[tuple[str, ...], dict[str, Any]],
+) -> dict[str, Any]:
+    """Assemble the catalog card dict for one template."""
+    # The file name orders its card among the others in its folder.
+    entry: dict[str, Any] = {"id": template_id, "file": fname}
+    _text_entry(entry, data, "name", template_id)
+    entry["icon"] = data.get("icon", "mdi:remote")
+    _text_entry(entry, data, "description", "")
+    entry["target_selector"] = data.get("target_selector", {})
+    # Firmware the template needs (`min_firmware`, inclusive) or is
+    # only for (`max_firmware`, exclusive); the panel and the LLM tools
+    # check the remote's against them.
+    for bound in ("min_firmware", "max_firmware"):
+        if bound in data:
+            if parse_firmware(data[bound]) is None:
+                _LOGGER.warning(
+                    "Template %s: %s %r is not a version; ignoring it",
+                    template_id, bound, data[bound],
+                )
+            else:
+                entry[bound] = str(data[bound])
+    # A template that brings subpages says how many pages adding it
+    # makes, so the picker and the assistant tools can say so first.
+    if not data.get("action"):
+        page_count = len(template_pages(template_id, data))
+        if page_count > 1:
+            entry["page_count"] = page_count
+    # Added without asking for a device: the page is bound to none.
+    if is_unbound(data) and not data.get("action"):
+        entry["unbound"] = True
+    # Its pages hold one kind of favourite only, and so are no use on a
+    # speaker without any of that kind.
+    if kind := favorites_kind(data):
+        entry["favorites"] = kind
+    # Only ever a button's options subpage: the plain Add page walk
+    # leaves it out, since it makes no sense on its own.
+    if template_id.startswith(OPTIONS_PREFIX):
+        entry["options"] = True
+    # A card that runs a panel routine instead of writing a page. The
+    # panel maps the name to a handler and hides the card without one.
+    if data.get("action"):
+        entry["action"] = str(data["action"])
+    # The folders it sits in, outermost first. The id stays the bare
+    # file stem: folders are a directory layout, never part of an id,
+    # so moving a template between them cannot orphan the pages
+    # already made from it.
+    if group_path:
+        entry["groups"] = [
+            meta_by_path[group_path[:n]] for n in range(1, len(group_path) + 1)
+        ]
+    # Nothing without its variables: not offered while they are off.
+    if data.get("needs_variables") is True or any(
+        g.get("needs_variables") for g in entry.get("groups", ())
+    ):
+        entry["needs_variables"] = True
+    return entry
+
+
 def _read_template_list(
     dirs: list[tuple[str, tuple[str, ...]]],
     parsed: dict[str, dict[str, Any]] | None = None,
@@ -510,59 +573,9 @@ def _read_template_list(
             ):
                 parsed[template_id] = deepcopy(data)
 
-            # The file name orders its card among the others in its folder.
-            entry: dict[str, Any] = {"id": template_id, "file": fname}
-            _text_entry(entry, data, "name", template_id)
-            entry["icon"] = data.get("icon", "mdi:remote")
-            _text_entry(entry, data, "description", "")
-            entry["target_selector"] = data.get("target_selector", {})
-            # Firmware the template needs (`min_firmware`, inclusive) or is
-            # only for (`max_firmware`, exclusive); the panel and the LLM tools
-            # check the remote's against them.
-            for bound in ("min_firmware", "max_firmware"):
-                if bound in data:
-                    if parse_firmware(data[bound]) is None:
-                        _LOGGER.warning(
-                            "Template %s: %s %r is not a version; ignoring it",
-                            template_id, bound, data[bound],
-                        )
-                    else:
-                        entry[bound] = str(data[bound])
-            # A template that brings subpages says how many pages adding it
-            # makes, so the picker and the assistant tools can say so first.
-            if not data.get("action"):
-                page_count = len(template_pages(template_id, data))
-                if page_count > 1:
-                    entry["page_count"] = page_count
-            # Added without asking for a device: the page is bound to none.
-            if is_unbound(data) and not data.get("action"):
-                entry["unbound"] = True
-            # Its pages hold one kind of favourite only, and so are no use on a
-            # speaker without any of that kind.
-            if kind := favorites_kind(data):
-                entry["favorites"] = kind
-            # Only ever a button's options subpage: the plain Add page walk
-            # leaves it out, since it makes no sense on its own.
-            if template_id.startswith(OPTIONS_PREFIX):
-                entry["options"] = True
-            # A card that runs a panel routine instead of writing a page. The
-            # panel maps the name to a handler and hides the card without one.
-            if data.get("action"):
-                entry["action"] = str(data["action"])
-            # The folders it sits in, outermost first. The id stays the bare
-            # file stem: folders are a directory layout, never part of an id,
-            # so moving a template between them cannot orphan the pages
-            # already made from it.
-            if group_path:
-                entry["groups"] = [
-                    meta_by_path[group_path[:n]] for n in range(1, len(group_path) + 1)
-                ]
-            # Nothing without its variables: not offered while they are off.
-            if data.get("needs_variables") is True or any(
-                g.get("needs_variables") for g in entry.get("groups", ())
-            ):
-                entry["needs_variables"] = True
-            templates.append(entry)
+            templates.append(_build_template_card(
+                template_id, fname, data, group_path, meta_by_path,
+            ))
 
     return templates
 

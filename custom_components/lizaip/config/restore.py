@@ -230,6 +230,7 @@ def parse_archive(data: bytes) -> dict[str, Any]:
         mapping = _strip_root(names)
 
         files: dict[str, bytes] = {}
+        actual_expanded = 0
         for original, info in zip(names, infos):
             rel = mapping.get(original)
             # Everything that is not YAML is ignored, which is what lets a whole
@@ -241,7 +242,20 @@ def parse_archive(data: bytes) -> dict[str, Any]:
                 raise RestoreError(
                     "file_too_large", f"{rel} is {info.file_size} bytes"
                 )
-            raw = archive.read(info)
+            try:
+                with archive.open(info) as member:
+                    raw = member.read(MAX_FILE_BYTES + 1)
+            except (zipfile.BadZipFile, OSError) as err:
+                raise RestoreError("not_a_zip", f"Not a readable ZIP file: {err}") from err
+            if len(raw) > MAX_FILE_BYTES:
+                raise RestoreError(
+                    "file_too_large", f"{rel} exceeds {MAX_FILE_BYTES} bytes"
+                )
+            actual_expanded += len(raw)
+            if actual_expanded > MAX_EXPANDED_BYTES:
+                raise RestoreError(
+                    "too_large", f"The archive expands past {MAX_EXPANDED_BYTES} bytes"
+                )
             try:
                 yaml.safe_load(raw.decode("utf-8"))
             except (UnicodeDecodeError, yaml.YAMLError) as err:
@@ -569,6 +583,9 @@ def _uploads(hass: HomeAssistant) -> dict[str, tuple[float, dict[str, Any]]]:
     return lizaip_data(hass).restore_uploads
 
 
+MAX_PARKED_UPLOADS = 16
+
+
 def async_store_upload(hass: HomeAssistant, parsed: dict[str, Any]) -> str:
     """Park a parsed archive and return the token that applies it.
 
@@ -581,6 +598,9 @@ def async_store_upload(hass: HomeAssistant, parsed: dict[str, Any]) -> str:
     uploads = _uploads(hass)
     for token in [t for t, (expires, _) in uploads.items() if expires <= now]:
         del uploads[token]
+    while len(uploads) >= MAX_PARKED_UPLOADS:
+        oldest = min(uploads, key=lambda t: uploads[t][0])
+        del uploads[oldest]
 
     token = secrets.token_urlsafe(32)
     uploads[token] = (now + UPLOAD_TTL, parsed)

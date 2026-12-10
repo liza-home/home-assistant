@@ -216,7 +216,7 @@ async def async_create_page_from_template(
             f"Template '{template_id}' is not for this remote's firmware",
             "firmware_unsupported",
         )
-    variables = read_variables_enabled(getattr(entry, "options", None))
+    variables = read_variables_enabled(entry)
     if not variables and await _needs_variables(hass, template_id):
         raise TemplatePageError(
             f"Template '{template_id}' needs variables, which are off on this remote",

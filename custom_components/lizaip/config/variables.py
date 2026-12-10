@@ -216,7 +216,7 @@ async def async_variable_uses(
     their tiles would freeze at whatever the last sync drew. With its
     Variables switch off, nothing is watched.
     """
-    with variables_scope(getattr(entry, "options", None)):
+    with variables_scope(entry):
         return await _async_variable_uses_in_scope(hass, device_id, entry)
 
 
@@ -387,6 +387,224 @@ def variable_value_changed(
     return any(_read(old_state, what) != _read(new_state, what) for what in reads)
 
 
+class _VariableListener:
+    """Per-entry listener that refreshes pages whose entity/device variables move."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        refresh: Callable[[HomeAssistant, ConfigEntry, set[int]], Coroutine[Any, Any, None]],
+    ) -> None:
+        self._hass = hass
+        self._entry = entry
+        self._refresh = refresh
+        self._uses: dict[str, VariableUse] = {}
+        # `${_device}` titles: the device or hub each one names, and the hub titles
+        # as last seen -- a config entry's update signal does not say what changed.
+        self._title_targets: dict[str, set[int]] = {}
+        self._hub_titles: dict[str, str] = {}
+        self._pending: set[int] = set()
+        self._timer: asyncio.TimerHandle | None = None
+        self._stop_tracking: Callable[[], None] = lambda: None
+        # Set by the cleanup: a refresh still reading the store when the entry
+        # unloads must not subscribe afterwards, with nothing left to unsubscribe.
+        self._closed = False
+        self._variables_on = read_variables_enabled(entry)
+        self._log = device_logger(_LOGGER, entry)
+        self._unsubs: list[Callable[[], None]] = []
+
+    async def start(self) -> None:
+        await self._refresh_watched()
+        self._unsubs = [
+            self._hass.bus.async_listen(CONFIG_CHANGED_EVENT, self._on_config_changed),
+            self._hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, self._on_device_changed),
+            self._hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, self._on_named_registry_changed),
+            self._hass.bus.async_listen(lr.EVENT_LABEL_REGISTRY_UPDATED, self._on_named_registry_changed),
+            self._hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._on_entity_changed),
+            async_dispatcher_connect(self._hass, SIGNAL_CONFIG_ENTRY_CHANGED, self._on_hub_changed),
+        ]
+
+    async def _refresh_watched(self) -> None:
+        self._uses.clear()
+        self._title_targets.clear()
+        self._hub_titles.clear()
+        # Resolved on every refresh: on a first boot the device may only be
+        # registered after this listener was set up.
+        try:
+            device_id = resolve_device_id(self._hass, self._entry.entry_id)
+            if device_id:
+                self._uses.update(await async_variable_uses(self._hass, device_id, self._entry))
+                self._title_targets.update(await async_device_title_targets(self._hass, device_id))
+            for key in self._title_targets:
+                hub = self._hass.config_entries.async_get_entry(key)
+                if hub is not None:
+                    self._hub_titles[key] = hub.title
+        except Exception as err:
+            self._log.debug("Variable listener: cannot read pages: %s", err)
+        if self._closed:
+            return
+        self._log.debug("Variable listener: watching %s", sorted(self._uses))
+        # Subscribe to exactly the entities read now; HA skips all others.
+        self._stop_tracking()
+        self._stop_tracking = async_track_state_change_event(
+            self._hass, list(self._uses), self._on_state_change,
+        )
+
+    @callback
+    def _flush(self) -> None:
+        page_ids = set(self._pending)
+        self._pending.clear()
+        if not page_ids:
+            self._timer = None
+            return
+        self._hass.async_create_task(self._refresh(self._hass, self._entry, page_ids))
+        # Whatever moves while this push is on its way waits one window.
+        window = read_variables_interval(getattr(self._entry, "options", None)) / 1000
+        self._timer = self._hass.loop.call_later(window, self._flush)
+
+    @callback
+    def _queue(self, page_ids: set[int]) -> None:
+        self._pending.update(page_ids)
+        if self._timer is None:
+            self._flush()
+
+    @callback
+    def _on_state_change(self, event: Event[EventStateChangedData]) -> None:
+        data: Mapping[str, Any] = event.data
+        entity_id: Any = data.get("entity_id")
+        use = self._uses.get(entity_id)
+        if use is None:
+            return
+        if not variable_value_changed(
+            data.get("old_state"), data.get("new_state"), use.reads,
+        ):
+            return
+        self._queue(use.pages)
+
+    def _hub_pages(self, device: dr.AnyDeviceEntry | None = None) -> set[int]:
+        """Hub pages whose bridge *device* may have changed; all of them if none."""
+        entries = set(self._hub_titles)
+        if device is not None:
+            entries &= set(device.config_entries) | {
+                getattr(device, "primary_config_entry", None),
+            }
+        return {page for entry in entries for page in self._title_targets.get(entry, ())}
+
+    @callback
+    def _on_device_changed(self, event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
+        data: Mapping[str, Any] = event.data
+        device_id: Any = data.get("device_id")
+        action = data.get("action")
+        changes = data.get("changes") or {}
+        # Every fact a page can draw off the device, not the name alone: a
+        # firmware update moves `${_device.sw_version}` and the page should
+        # say so without waiting for a reload.
+        pages = self._title_targets.get(device_id)
+        if pages and action == "update" and changes.keys() & _DEVICE_FACT_FIELDS:
+            self._queue(pages)
+            # No return: one update can carry a fact and the topology both --
+            # a device renamed as it is re-parented changes `name` and
+            # `via_device_id` together. Returning here would repaint the page
+            # and leave the mapping pointing at the bridge that was, so the
+            # next rename of the real one would go nowhere.
+        if action == "remove":
+            # The gone device cannot be read, and its leaving may hand the
+            # entry to a bridge that was one root among several.
+            stale = self._hub_pages()
+        elif action == "create":
+            device = dr.async_get(self._hass).async_get(device_id)
+            stale = self._hub_pages(device) if device is not None else set()
+        elif changes.keys() & _BRIDGE_FIELDS:
+            # Not filtered by the device, as a creation is. A membership it
+            # has just left is no longer among the ones it holds, so asking
+            # which hubs it belongs to now would skip the very hub it left --
+            # the one page that must go looking for its bridge again.
+            stale = self._hub_pages()
+        else:
+            return
+        if stale:
+            # The repaint reads the bridge afresh, so it needs no help; the
+            # mapping is what has gone stale. Which device answers for a hub
+            # is resolved once and then watched by its registry id, so a
+            # bridge that is replaced leaves the old id listening and the new
+            # one unheard. Ask again, or the next rename goes nowhere.
+            self._queue(stale)
+            self._entry.async_create_background_task(
+                self._hass, self._refresh_watched(), "lizaip variable listener refresh",
+            )
+
+    @callback
+    def _on_named_registry_changed(self, _event: Event[Any]) -> None:
+        # The area and the label registry are watched for the same reason and
+        # answered the same way, so they share one listener rather than two
+        # that would have to be kept saying the same thing.
+        # Neither the area nor the label registry says in its event which
+        # device was affected, and what a page draws from them is read afresh
+        # on every repaint, so there is no mapping to rebuild -- only the
+        # repaint is owed, by every page that names a device.
+        pages = {page for group in self._title_targets.values() for page in group}
+        if pages:
+            self._queue(pages)
+
+    @callback
+    def _on_entity_changed(self, event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        # An entity can be filed under a room of its own, and labelled on its
+        # own -- and a KNX light set up in YAML has no device, so its own are
+        # the only ones it has. Nothing else reports either moving.
+        data: Mapping[str, Any] = event.data
+        if data.get("action") != "update":
+            return
+        if not _ENTITY_OWN_FIELDS & set(data.get("changes") or {}):
+            return
+        entity_id: Any = data.get("entity_id")
+        use = self._uses.get(entity_id)
+        if use is not None:
+            self._queue(use.pages)
+
+    @callback
+    def _on_hub_changed(self, change: ConfigEntryChange, hub: ConfigEntry) -> None:
+        if hub.entry_id == self._entry.entry_id and change is ConfigEntryChange.UPDATED:
+            # The Variables switch decides what is watched at all.
+            now_on = read_variables_enabled(hub)
+            if now_on != self._variables_on:
+                self._variables_on = now_on
+                self._entry.async_create_background_task(
+                    self._hass, self._refresh_watched(), "lizaip variable listener refresh",
+                )
+            return
+        pages = self._title_targets.get(hub.entry_id)
+        if not pages or change is not ConfigEntryChange.UPDATED:
+            return
+        if self._hub_titles.get(hub.entry_id) != hub.title:
+            self._hub_titles[hub.entry_id] = hub.title
+            self._queue(pages)
+
+    async def _on_config_changed(self, event: Event) -> None:
+        if event.data.get("entry_id") != self._entry.entry_id:
+            return
+        if event.data.get("order_only"):
+            # The same pages with the same content, in a new order: no use
+            # moved, and no sync follows to send what is still pending.
+            return
+        # The config sync that the same event starts rebuilds every page,
+        # so a refresh still waiting would only repeat it.
+        self._pending.clear()
+        await self._refresh_watched()
+
+    def cleanup(self) -> None:
+        self._closed = True
+        self._stop_tracking()
+        self._stop_tracking = lambda: None
+        for unsub in self._unsubs:
+            unsub()
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self._pending.clear()
+        self._uses.clear()
+
+
 async def async_setup_variable_listener(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -398,213 +616,6 @@ async def async_setup_variable_listener(
     ``device_sync.async_push_variable_pages``, passed in so this module stays
     below ``device_sync`` in the import graph. Returns a cleanup callable.
     """
-    uses: dict[str, VariableUse] = {}
-    # `${_device}` titles: the device or hub each one names, and the hub titles
-    # as last seen -- a config entry's update signal does not say what changed.
-    title_targets: dict[str, set[int]] = {}
-    hub_titles: dict[str, str] = {}
-    pending: set[int] = set()
-    timer: list[asyncio.TimerHandle | None] = [None]
-    stop_tracking: list[Callable[[], None]] = [lambda: None]
-    # Set by the cleanup: a refresh still reading the store when the entry
-    # unloads must not subscribe afterwards, with nothing left to unsubscribe.
-    closed = [False]
-
-    log = device_logger(_LOGGER, entry)
-
-    async def _refresh_watched() -> None:
-        uses.clear()
-        title_targets.clear()
-        hub_titles.clear()
-        # Resolved on every refresh: on a first boot the device may only be
-        # registered after this listener was set up.
-        try:
-            device_id = resolve_device_id(hass, entry.entry_id)
-            if device_id:
-                uses.update(await async_variable_uses(hass, device_id, entry))
-                title_targets.update(await async_device_title_targets(hass, device_id))
-            for key in title_targets:
-                hub = hass.config_entries.async_get_entry(key)
-                if hub is not None:
-                    hub_titles[key] = hub.title
-        except Exception as err:
-            log.debug("Variable listener: cannot read pages: %s", err)
-        if closed[0]:
-            return
-        log.debug("Variable listener: watching %s", sorted(uses))
-        # Subscribe to exactly the entities read now; HA skips all others.
-        stop_tracking[0]()
-        stop_tracking[0] = async_track_state_change_event(
-            hass, list(uses), _on_state_change,
-        )
-
-    @callback
-    def _flush() -> None:
-        page_ids = set(pending)
-        pending.clear()
-        if not page_ids:
-            timer[0] = None
-            return
-        hass.async_create_task(refresh(hass, entry, page_ids))
-        # Whatever moves while this push is on its way waits one window.
-        window = read_variables_interval(getattr(entry, "options", None)) / 1000
-        timer[0] = hass.loop.call_later(window, _flush)
-
-    @callback
-    def _queue(page_ids: set[int]) -> None:
-        pending.update(page_ids)
-        if timer[0] is None:
-            _flush()
-
-    @callback
-    def _on_state_change(event: Event[EventStateChangedData]) -> None:
-        data: Mapping[str, Any] = event.data
-        entity_id: Any = data.get("entity_id")
-        use = uses.get(entity_id)
-        if use is None:
-            return
-        if not variable_value_changed(
-            data.get("old_state"), data.get("new_state"), use.reads,
-        ):
-            return
-        _queue(use.pages)
-
-    def _hub_pages(device: dr.AnyDeviceEntry | None = None) -> set[int]:
-        """Hub pages whose bridge *device* may have changed; all of them if none."""
-        entries = set(hub_titles)
-        if device is not None:
-            entries &= set(device.config_entries) | {
-                getattr(device, "primary_config_entry", None),
-            }
-        return {page for entry in entries for page in title_targets.get(entry, ())}
-
-    @callback
-    def _on_device_changed(event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
-        data: Mapping[str, Any] = event.data
-        device_id: Any = data.get("device_id")
-        action = data.get("action")
-        changes = data.get("changes") or {}
-        # Every fact a page can draw off the device, not the name alone: a
-        # firmware update moves `${_device.sw_version}` and the page should
-        # say so without waiting for a reload.
-        pages = title_targets.get(device_id)
-        if pages and action == "update" and changes.keys() & _DEVICE_FACT_FIELDS:
-            _queue(pages)
-            # No return: one update can carry a fact and the topology both --
-            # a device renamed as it is re-parented changes `name` and
-            # `via_device_id` together. Returning here would repaint the page
-            # and leave the mapping pointing at the bridge that was, so the
-            # next rename of the real one would go nowhere.
-        if action == "remove":
-            # The gone device cannot be read, and its leaving may hand the
-            # entry to a bridge that was one root among several.
-            stale = _hub_pages()
-        elif action == "create":
-            device = dr.async_get(hass).async_get(device_id)
-            stale = _hub_pages(device) if device is not None else set()
-        elif changes.keys() & _BRIDGE_FIELDS:
-            # Not filtered by the device, as a creation is. A membership it
-            # has just left is no longer among the ones it holds, so asking
-            # which hubs it belongs to now would skip the very hub it left --
-            # the one page that must go looking for its bridge again.
-            stale = _hub_pages()
-        else:
-            return
-        if stale:
-            # The repaint reads the bridge afresh, so it needs no help; the
-            # mapping is what has gone stale. Which device answers for a hub
-            # is resolved once and then watched by its registry id, so a
-            # bridge that is replaced leaves the old id listening and the new
-            # one unheard. Ask again, or the next rename goes nowhere.
-            _queue(stale)
-            entry.async_create_background_task(
-                hass, _refresh_watched(), "lizaip variable listener refresh",
-            )
-
-    def _repaint_every_titled_page() -> None:
-        # Neither the area nor the label registry says in its event which
-        # device was affected, and what a page draws from them is read afresh
-        # on every repaint, so there is no mapping to rebuild -- only the
-        # repaint is owed, by every page that names a device.
-        pages = {page for group in title_targets.values() for page in group}
-        if pages:
-            _queue(pages)
-
-    @callback
-    def _on_named_registry_changed(_event: Event[Any]) -> None:
-        # The area and the label registry are watched for the same reason and
-        # answered the same way, so they share one listener rather than two
-        # that would have to be kept saying the same thing.
-        _repaint_every_titled_page()
-
-    @callback
-    def _on_entity_changed(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
-        # An entity can be filed under a room of its own, and labelled on its
-        # own -- and a KNX light set up in YAML has no device, so its own are
-        # the only ones it has. Nothing else reports either moving.
-        data: Mapping[str, Any] = event.data
-        if data.get("action") != "update":
-            return
-        if not _ENTITY_OWN_FIELDS & set(data.get("changes") or {}):
-            return
-        entity_id: Any = data.get("entity_id")
-        use = uses.get(entity_id)
-        if use is not None:
-            _queue(use.pages)
-
-    variables_on = read_variables_enabled(getattr(entry, "options", None))
-
-    @callback
-    def _on_hub_changed(change: ConfigEntryChange, hub: ConfigEntry) -> None:
-        nonlocal variables_on
-        if hub.entry_id == entry.entry_id and change is ConfigEntryChange.UPDATED:
-            # The Variables switch decides what is watched at all.
-            now_on = read_variables_enabled(getattr(hub, "options", None))
-            if now_on != variables_on:
-                variables_on = now_on
-                entry.async_create_background_task(
-                    hass, _refresh_watched(), "lizaip variable listener refresh",
-                )
-            return
-        pages = title_targets.get(hub.entry_id)
-        if not pages or change is not ConfigEntryChange.UPDATED:
-            return
-        if hub_titles.get(hub.entry_id) != hub.title:
-            hub_titles[hub.entry_id] = hub.title
-            _queue(pages)
-
-    async def _on_config_changed(event: Event) -> None:
-        if event.data.get("entry_id") != entry.entry_id:
-            return
-        if event.data.get("order_only"):
-            # The same pages with the same content, in a new order: no use
-            # moved, and no sync follows to send what is still pending.
-            return
-        # The config sync that the same event starts rebuilds every page,
-        # so a refresh still waiting would only repeat it.
-        pending.clear()
-        await _refresh_watched()
-
-    await _refresh_watched()
-    unsubs = [
-        hass.bus.async_listen(CONFIG_CHANGED_EVENT, _on_config_changed),
-        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, _on_device_changed),
-        hass.bus.async_listen(ar.EVENT_AREA_REGISTRY_UPDATED, _on_named_registry_changed),
-        hass.bus.async_listen(lr.EVENT_LABEL_REGISTRY_UPDATED, _on_named_registry_changed),
-        hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity_changed),
-        async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, _on_hub_changed),
-    ]
-
-    def _cleanup() -> None:
-        closed[0] = True
-        stop_tracking[0]()
-        stop_tracking[0] = lambda: None
-        for unsub in unsubs:
-            unsub()
-        if timer[0] is not None:
-            timer[0].cancel()
-            timer[0] = None
-        pending.clear()
-        uses.clear()
-
-    return _cleanup
+    listener = _VariableListener(hass, entry, refresh)
+    await listener.start()
+    return listener.cleanup

@@ -26,9 +26,6 @@ API_BASE: Final = "https://app.api.ruwido.com/rc_config"
 
 _TIMEOUT_S: Final = 20
 
-#: How many brands ``?top=`` puts above the alphabetical list.
-TOP_BRANDS: Final = 10
-
 
 class IrCatalogError(Exception):
     """The catalogue could not be read; carries a translation key for the panel."""

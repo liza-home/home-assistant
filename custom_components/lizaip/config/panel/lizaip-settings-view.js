@@ -257,14 +257,15 @@ const SettingsTabMixin = {
     const hintId = `${id}-hint`;
     const value = opts.variables_interval_ms ?? opts.defaults?.variables_interval_ms;
     const fallback = opts.defaults?.variables_interval_ms ?? 500;
+    const legacy = opts.legacy_limits !== false;
     const on = opts.variables_enabled === true;
     return `
       <ha-card outlined class="settings-card">
         ${this._htmlCardHeader("settings_variables", { icon: "mdi:code-braces", level: 3 })}
         <div class="settings-body">
-          <div class="settings-switch-list">
+          ${legacy ? `<div class="settings-switch-list">
             ${this._htmlIconSwitch("variables_enabled", "settings_variables_enabled", "settings_variables_enabled_hint")}
-          </div>
+          </div>` : ""}
           ${on ? "" : `<ha-alert alert-type="warning" class="settings-variables-off-warning">${this._htmlVariablesOffWarning()}</ha-alert>`}
           <div class="settings-switch-detail${on ? "" : " is-off"}">
           <div class="settings-sample">
@@ -666,6 +667,7 @@ const SettingsTabMixin = {
    *  pages already over it stay, only adding more is refused. */
   _htmlSettingsMaxPagesCard() {
     const opts = this._iconOptions;
+    if (opts?.legacy_limits === false) return "";
     const limits = opts?.limits?.max_pages;
     if (!limits) return "";
     const id = "liza-settings-max-pages";
@@ -737,7 +739,7 @@ const SettingsTabMixin = {
    * a warning says what that costs.
    */
   _htmlSettingsResendCard() {
-    if (!this._iconOptions) return "";
+    if (!this._iconOptions || this._iconOptions.legacy_limits === false) return "";
     const off = this._iconOptions.resend_on_page_open === false;
     return `
       <ha-card outlined class="settings-card settings-warning-card">

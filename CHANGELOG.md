@@ -11,6 +11,29 @@ you set up stop working or look different, each with a **What to do:** line
 that says how to get it working again. Features
 that were removed are always listed under **Removed**, new ones under **Added**.
 
+## [2026.12.1b2] - 2026-12-10
+
+### Changed
+
+- **Remotes on firmware 11.5.0 or newer drop the old workarounds.** **Reload on
+  page change** is off, **Variables** are always on and **Limit page numbers** is
+  unlimited. Settings hides these three switches for such a remote; the Variables
+  update interval stays. A remote on older firmware keeps your settings as they are.
+
+### Fixed
+
+- Page titles, tiles and tooltips with `${…}` variables no longer show a broken
+  image when **Variables** are off or a value is empty.
+
+### Security
+
+- The `media:` image proxy pins the addresses it checked, so a changed DNS answer
+  cannot redirect it, and refuses a host that resolves to nothing.
+- A firmware download is no longer accepted over plain `http` when the release
+  list was fetched over `https`.
+- Restoring a backup reads each file with a size bound instead of trusting the
+  size stored in the ZIP.
+
 ## [2026.12.1b1] - 2026-12-04
 
 ### Added

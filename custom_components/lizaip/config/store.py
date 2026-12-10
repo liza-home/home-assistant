@@ -295,6 +295,11 @@ def _migrate_page_file(raw: dict[str, Any]) -> None:
                 _migrate_button(button, explicit_state=explicit_state)
 
 
+def _copy_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    """Two-level copy of a settings dict; avoids deepcopy overhead on hot reads."""
+    return {k: dict(v) if isinstance(v, dict) else v for k, v in settings.items()}
+
+
 class LizaRemoteStore:
     """Per-device action library, page order, and page assignments.
 
@@ -316,6 +321,19 @@ class LizaRemoteStore:
         # entry also means "this process wrote that file".
         self._written_page_digests: dict[str, str] = {}
         self._device_locks: dict[str, asyncio.Lock] = {}
+        self._revisions: dict[str, int] = {}
+
+    def revision(self, device_id: str) -> int:
+        """Monotonic counter bumped on every stored change for *device_id*."""
+        revs: dict[str, int] | None = getattr(self, "_revisions", None)
+        return revs.get(device_id, 0) if revs is not None else 0
+
+    def _bump_revision(self, device_id: str) -> None:
+        revs: dict[str, int] | None = getattr(self, "_revisions", None)
+        if revs is None:
+            revs = {}
+            self._revisions = revs
+        revs[device_id] = revs.get(device_id, 0) + 1
 
     def device_lock(self, device_id: str) -> asyncio.Lock:
         """The lock every change to *device_id* is made under.
@@ -908,7 +926,7 @@ class LizaRemoteStore:
         assembles its keys in a fixed order from plain scalars, lists and
         dicts — and runs in C.
         """
-        return hashlib.md5(repr(file_data).encode()).hexdigest()
+        return hashlib.sha256(repr(file_data).encode()).hexdigest()
 
     def _forget_page_digests(self, pages_dir: str, keep: set[int] | None = None) -> None:
         """Drop remembered digests for page files under *pages_dir*.
@@ -1095,9 +1113,11 @@ class LizaRemoteStore:
         self._settings.pop(device_id, None)
         self._loaded.discard(device_id)
         self._forget_page_digests(self._pages_dir(device_id))
+        self._bump_revision(device_id)
 
     async def async_remove_device(self, device_id: str) -> None:
-        async with self.device_lock(device_id):
+        lock = self.device_lock(device_id)
+        async with lock:
             self.async_forget_device(device_id)
             device_dir = self._device_dir(device_id)
             if await self._hass.async_add_executor_job(os.path.isdir, device_dir):
@@ -1107,6 +1127,8 @@ class LizaRemoteStore:
                     device_id_logger(_LOGGER, self._hass, device_id).warning(
                         "Failed to remove %s: %s", device_dir, exc,
                     )
+        if self._device_locks.get(device_id) is lock and not lock.locked():
+            self._device_locks.pop(device_id, None)
 
     def _ensure_device(self, device_id: str) -> dict[str, Any]:
         if device_id not in self._data:
@@ -1152,6 +1174,7 @@ class LizaRemoteStore:
             entry = self._ensure_device(device_id)
             await self._async_write_page_order(device_id, pages)
             entry["pages"] = pages
+            self._bump_revision(device_id)
 
     async def async_set_pages(self, device_id: str, pages: list[dict[str, Any]]) -> None:
         async with self.device_lock(device_id):
@@ -1184,6 +1207,7 @@ class LizaRemoteStore:
             self._cleanup_stale_pages, self._pages_dir(device_id), set(page_ids),
         )
         self._forget_page_digests(self._pages_dir(device_id), keep=set(page_ids))
+        self._bump_revision(device_id)
 
     async def async_get_action_library(self, device_id: str) -> list[dict[str, Any]]:
         """The remote's action library, as a new list a caller may change."""
@@ -1206,6 +1230,7 @@ class LizaRemoteStore:
         # entries that vanish on the next restart.
         await self._async_write_yaml(path, self._clean_action_library(actions))
         entry["action_library"] = actions
+        self._bump_revision(device_id)
 
     async def async_merge_actions(self, device_id: str, actions: list[dict[str, Any]]) -> None:
         """Add *actions* to the library, replacing any with the same id."""
@@ -1249,6 +1274,7 @@ class LizaRemoteStore:
         if not await self._async_write_page(path, page_meta, assignments):
             raise StoreWriteError(path)
         entry.setdefault("assignments", {})[page_id] = assignments
+        self._bump_revision(device_id)
 
     async def async_update_page(
         self, device_id: str, page_id: int, fields: dict[str, Any],
@@ -1293,14 +1319,25 @@ class LizaRemoteStore:
         self, device_id: str, user: Any, page_ids: set[int] | None = None,
         *, bound_only: bool = False,
     ) -> None:
+        """Mark buttons as written by *user*, acquiring ``device_lock``."""
+        if user is None or user.is_admin:
+            return
+        async with self.device_lock(device_id):
+            await self.async_stamp_restored_locked(
+                device_id, user, page_ids, bound_only=bound_only,
+            )
+
+    async def async_stamp_restored_locked(
+        self, device_id: str, user: Any, page_ids: set[int] | None = None,
+        *, bound_only: bool = False,
+    ) -> None:
         """Mark buttons as written by *user*, who restored or retargeted them.
 
         A restored archive is written to disk as it came, stamps included, so
         its stamps say nothing about who chose these steps; the person
         restoring did. A retargeted page's bound buttons will be refreshed
         into whatever its new target offers, which the person retargeting
-        chose (*page_ids*, *bound_only*). The caller holds ``device_lock``
-        for a restore.
+        chose (*page_ids*, *bound_only*). Caller must hold ``device_lock``.
 
         Nothing happens for an administrator or the system: that only ever
         clears stamps, and a binding a non-admin wrote stays theirs.
@@ -1320,6 +1357,7 @@ class LizaRemoteStore:
             if not await self._async_write_page(path, pages.get(page_id, {"id": page_id}), stamped):
                 raise StoreWriteError(path)
             entry["assignments"][page_id] = stamped
+            self._bump_revision(device_id)
 
     async def async_get_all_assignments(self, device_id: str) -> dict[int, dict[str, dict[str, Any]]]:
         """Every page's buttons by page id, as a new dict a caller may change."""
@@ -1339,7 +1377,7 @@ class LizaRemoteStore:
             if await self._hass.async_add_executor_job(os.path.isfile, path):
                 raw = await self._hass.async_add_executor_job(self._read_yaml, path)
             self._settings[device_id] = normalize_settings(raw)
-        return deepcopy(self._settings[device_id])
+        return _copy_settings(self._settings[device_id])
 
     def cached_settings(self, device_id: str) -> dict[str, dict[str, Any]]:
         """The kept text settings without touching the disk; defaults if unread.
@@ -1349,7 +1387,7 @@ class LizaRemoteStore:
         so the defaults only show for a remote whose settings were never read.
         """
         kept = self._settings.get(device_id)
-        return deepcopy(kept) if kept is not None else normalize_settings(None)
+        return _copy_settings(kept) if kept is not None else normalize_settings(None)
 
     async def async_set_settings(self, device_id: str, settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
         """Save the text settings; returns them as stored.
@@ -1366,7 +1404,8 @@ class LizaRemoteStore:
             # next restart.
             await self._async_write_yaml(self._settings_path(device_id), on_disk)
             self._settings[device_id] = clean
-        return deepcopy(clean)
+            self._bump_revision(device_id)
+        return _copy_settings(clean)
 
     def forget_settings(self) -> None:
         """Drop the kept settings of every remote, so the next read resolves

@@ -388,28 +388,34 @@ class LizaIPConnection:
             # hides anything the reader raised on the way out.
             read_task.cancel()
             await asyncio.gather(read_task, return_exceptions=True)
-            # Only tear down state that still belongs to *this* socket. If a newer
-            # connection has already replaced self._ws, leave it alone.
-            if self._ws is ws:
-                self._ws = None
-                self._session_done = None
-                self._protocol.set_ws(None)
-                # Unknown device state after disconnect — must re-query on next connect
-                self.page_cache.reset()
-                self._logger.warning("Device is unavailable (WebSocket disconnected)")
-                self._consecutive_failures += 1
-                if self._consecutive_failures == MAX_FAILURES:
-                    self._logger.error(
-                        "Disconnected %d times in a row without completing "
-                        "the handshake. Check its Wi-Fi signal and power.",
-                        self._consecutive_failures,
-                    )
-                self._notify_availability(False)
-            else:
-                self._logger.debug(
-                    "Old connection finished tearing down after being replaced",
+            self._teardown_session(ws, session_done)
+
+    def _teardown_session(
+        self, ws: web.WebSocketResponse, session_done: asyncio.Event,
+    ) -> None:
+        """Clear connection state if *ws* is still the active socket and signal done."""
+        # Only tear down state that still belongs to *this* socket. If a newer
+        # connection has already replaced self._ws, leave it alone.
+        if self._ws is ws:
+            self._ws = None
+            self._session_done = None
+            self._protocol.set_ws(None)
+            # Unknown device state after disconnect — must re-query on next connect
+            self.page_cache.reset()
+            self._logger.warning("Device is unavailable (WebSocket disconnected)")
+            self._consecutive_failures += 1
+            if self._consecutive_failures == MAX_FAILURES:
+                self._logger.error(
+                    "Disconnected %d times in a row without completing "
+                    "the handshake. Check its Wi-Fi signal and power.",
+                    self._consecutive_failures,
                 )
-            session_done.set()
+            self._notify_availability(False)
+        else:
+            self._logger.debug(
+                "Old connection finished tearing down after being replaced",
+            )
+        session_done.set()
 
     async def disconnect(self) -> None:
         """Close the connection gracefully."""

@@ -9,7 +9,7 @@
  * in the remote's language. Mirrors `STATE_TOOLTIP` / `STATE_PLACEHOLDER_RE`
  * in `shared/tooltips.py`.
  */
-export const STATE_TOOLTIP = "{translate: ${_state}}";
+const STATE_TOOLTIP = "{translate: ${_state}}";
 const STATE_PLACEHOLDER_RE = /\{\s*translate\s*:\s*\$\{\s*_state\s*\}\s*\}|\$\{\s*_state\s*\}/gi;
 const LEADING_SEPARATORS_RE = /^[\s:;,/\-–—]*$/;
 const TWO_WAY_SERVICES = ["toggle", "media_play_pause"];
@@ -96,7 +96,7 @@ export const ATTR_ACTION_MAP = Object.fromEntries(
  * `ATTR_PREVIOUS_VALUE`: `attribute_icons` is keyed by the value a press moves
  * *on to*, so the face for a value a step writes is filed under its predecessor.
  */
-export const ATTR_PREVIOUS_VALUE = Object.fromEntries(
+const ATTR_PREVIOUS_VALUE = Object.fromEntries(
   Object.entries(ATTR_ACTION_CYCLES).map(([attr, cycle]) => [
     attr,
     Object.fromEntries(cycle.map(([value], i) => [cycle[(i + 1) % cycle.length][0], value])),
@@ -104,7 +104,7 @@ export const ATTR_PREVIOUS_VALUE = Object.fromEntries(
 );
 
 /** Mirrors `BOOLEAN_ATTRIBUTES`: attributes a setter can flip rather than set. */
-export const BOOLEAN_ATTRIBUTES = new Set(
+const BOOLEAN_ATTRIBUTES = new Set(
   Object.entries(ATTR_ACTION_CYCLES)
     .filter(([, cycle]) => cycle.every(([value]) => value === "true" || value === "false"))
     .map(([attr]) => attr),
@@ -137,7 +137,7 @@ export const NEXT_STATE_MAP = {
  * the narrowest one a target names wins. HA hardcodes the same closed set in
  * `TargetSelection`. Mirrors `_SUBJECT_REGISTRIES` in `helpers.py`.
  */
-export const SUBJECT_KINDS = ["device", "area", "floor", "label"];
+const SUBJECT_KINDS = ["device", "area", "floor", "label"];
 
 /**
  * States that say nothing about the thing itself, and what "not doing
@@ -201,36 +201,57 @@ function firstId(value) {
 const FIELD_ERR_ID_PREFIX = "liza-field-err-";
 let fieldErrUid = 0;
 
-// The picture field's suggestion list (`_wireMediaInput`).
-const ICON_SUGGESTION_LIMIT = 50;
+import {
+  iconNameList,
+  iconProviders,
+  customIconSet,
+  isIconSource,
+  uploadCustomIcon,
+  ensureCustomIcon,
+  customIconKey,
+  syncCustomIcons,
+  sourcePartSpans,
+  partSpanAt,
+  splitSourceParts,
+  iconQuery,
+  historyQuery,
+  matchIconNames,
+  variableQuery,
+  matchFunctions,
+  matchEntities,
+  matchAttributes,
+  matchTooltipTokens,
+  DEVICE_FACTS,
+  deviceFactTokenRe,
+  deviceAttribute,
+  matchDeviceAlias,
+  applyVariablePick,
+} from "./lizaip-completions.js";
+
+export {
+  iconProviders,
+  customIconSet,
+  isIconSource,
+  uploadCustomIcon,
+  syncCustomIcons,
+  sourcePartSpans,
+  partSpanAt,
+  iconQuery,
+  historyQuery,
+  matchIconNames,
+  variableQuery,
+  matchFunctions,
+  matchEntities,
+  matchAttributes,
+  matchTooltipTokens,
+  DEVICE_FACTS,
+  deviceFactTokenRe,
+  deviceAttribute,
+  matchDeviceAlias,
+  applyVariablePick,
+};
+
 let _mediaListSeq = 0;
-
-/**
- * The icon names HA itself offers for *set*, from the lists its own icon
- * picker reads: the frontend's `mdi` list, or the registered provider's
- * `getIconList()`. Logos come from imgserv's bundled and user directories.
- * Asked each time, not cached here: the browser caches the
- * static file and a provider keeps its list in memory.
- */
-async function iconNameList(set, hass) {
-  const toNames = (list) => (Array.isArray(list) ? list : [])
-    .map((i) => (typeof i === "string" ? i : i?.name))
-    .filter(Boolean);
-  if (set === "mdi") {
-    const res = await fetch("/static/mdi/iconList.json");
-    return res.ok ? toNames(await res.json()) : [];
-  }
-  if (set === "logo") {
-    return hass.callWS({ type: "lizaip_config/list_logos" });
-  }
-  const getIconList = customIconRegistry()[set]?.getIconList;
-  return typeof getIconList === "function" ? toNames(await getIconList()) : [];
-}
-
-/** HA's custom icon registry, as its own `custom_icons.ts` reads it. */
-function customIconRegistry() {
-  return globalThis.customIcons || globalThis.parent?.customIcons || {};
-}
 
 /** `media_player` -> "Media player": a heading, not an identifier. */
 function domainLabel(hass, domain) {
@@ -238,415 +259,6 @@ function domainLabel(hass, domain) {
   if (localized) return localized;
   const words = String(domain || "").replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-/**
- * The built-in `mdi` and imgserv's `logo`, plus each provider a plugin
- * registered in `window.customIcons` (`phu` from custom-brand-icons, `hue`,
- * ...) that can list its icons.
- */
-export function iconProviders() {
-  const custom = Object.keys(customIconRegistry())
-    .filter((k) => typeof customIconRegistry()[k]?.getIconList === "function");
-  return ["mdi", "logo", ...custom.filter((k) => k !== "mdi" && k !== "logo")];
-}
-
-/** imgserv's own source types; a browser icon set by one of these names never shadows it. */
-const NATIVE_SOURCE_TYPES = new Set(["mdi", "logo", "text", "media"]);
-
-/**
- * The extra icon set *value* is drawn from (`"hue"` for `hue:bulb`), or "".
- * One a plugin registered in the browser that imgserv has no renderer of its
- * own for: the panel uploads its shapes (`uploadCustomIcon`), imgserv draws
- * them from those.
- */
-export function customIconSet(value) {
-  const m = /^([a-z0-9_-]+):/.exec(String(value ?? "").trim());
-  if (!m || NATIVE_SOURCE_TYPES.has(m[1])) return "";
-  return typeof customIconRegistry()[m[1]]?.getIcon === "function" ? m[1] : "";
-}
-
-/** A monochrome icon (`mdi:`, `phu:` or another extra set): drawn in the tint. */
-export function isIconSource(value) {
-  const v = String(value ?? "").trim();
-  return v.startsWith("mdi:") || v.startsWith("phu:") || !!customIconSet(v);
-}
-
-/** The upload entry for one shape, as `getIcon` gives it; null when it has none. */
-async function customIconEntry(prefix, name) {
-  try {
-    const icon = await customIconRegistry()[prefix]?.getIcon?.(name);
-    if (!icon?.path) return null;
-    const entry = { prefix, name, path: String(icon.path) };
-    if (icon.secondaryPath) entry.secondary_path = String(icon.secondaryPath);
-    if (icon.viewBox) entry.view_box = String(icon.viewBox);
-    return entry;
-  } catch (e) {
-    return null;
-  }
-}
-
-/**
- * Hand imgserv the shape behind *value* (`hue:bulb`), which only the browser
- * can look up. A name with a template in it is made up at run time; imgserv
- * notes it when the remote asks, and `syncCustomIcons` fills it in.
- */
-export async function uploadCustomIcon(hass, value) {
-  const prefix = customIconSet(value);
-  if (!prefix || !hass?.callWS) return;
-  const name = String(value).trim().slice(prefix.length + 1).split("?")[0];
-  if (!name || /[{}]/.test(name)) return;
-  const entry = await customIconEntry(prefix, name);
-  if (!entry) return;
-  try {
-    await hass.callWS({ type: "lizaip_config/store_custom_icons", icons: [entry] });
-  } catch (e) { /* the remote shows the words until the next sync */ }
-}
-
-/** Shapes already handed to imgserv in this browser session. */
-const _ensured = new Set();
-
-/**
- * Make sure imgserv can draw *value* before anything asks it to.
- *
- * Saving an icon uploads it, but a value saved by an older version -- or one a
- * variable made up -- was never offered, and imgserv answers 404 for a shape it
- * does not have. Every preview and every tile goes through here, so the panel
- * drawing a set's icon is itself what teaches imgserv to draw it.
- *
- * Once per session per name: the answer cannot change while the plugin that
- * supplies it stays loaded, and a suggestion list redraws on every keystroke.
- * *onUploaded* runs after the shape is in place, for the images that asked for
- * it too early and came back empty.
- */
-function ensureCustomIcon(hass, value, onUploaded) {
-  const key = customIconKey(value);
-  if (!key || !hass?.callWS || _ensured.has(key)) return;
-  _ensured.add(key);
-  uploadCustomIcon(hass, value).then(() => onUploaded?.(key));
-}
-
-/** `"hue:bulb"` for a drawable extra-set value, else `""` (no query, no template). */
-function customIconKey(value) {
-  const prefix = customIconSet(value);
-  if (!prefix) return "";
-  const name = String(value).trim().slice(prefix.length + 1).split("?")[0];
-  return !name || /[{}]/.test(name) ? "" : `${prefix}:${name}`;
-}
-
-/**
- * Tell imgserv which extra icon sets the browser has, and upload the shapes
- * the remote asked for that it did not have yet.
- */
-export async function syncCustomIcons(hass) {
-  if (!hass?.callWS) return;
-  const registry = customIconRegistry();
-  const prefixes = Object.keys(registry)
-    .filter((k) => !NATIVE_SOURCE_TYPES.has(k) && typeof registry[k]?.getIcon === "function");
-  try {
-    const { missing = [] } = await hass.callWS({ type: "lizaip_config/sync_custom_icons", prefixes }) || {};
-    const icons = (await Promise.all(missing.map(({ prefix, name }) => customIconEntry(prefix, name))))
-      .filter(Boolean);
-    if (icons.length) await hass.callWS({ type: "lizaip_config/store_custom_icons", icons });
-  } catch (e) { /* an older backend, or none: nothing to keep in step */ }
-}
-
-/**
- * The source types imgserv draws itself; mirrors `PART_SOURCE_TYPES` in
- * `imgserv/const.py`. Only one of these, or a registered icon set, starts a
- * part -- "Go to page: Sonos" is one phrase, not a `page:` source.
- */
-const PART_SOURCE_TYPES = new Set(["mdi", "logo", "text", "media", "ref", "history", "phu"]);
-
-/**
- * A picture written as a bare address -- an HA path or an http(s) URL; mirrors
- * `is_address` in `imgserv/const.py`. It is a part of its own, as `media:` is.
- */
-const isAddress = (word) => /^(?:\/\S|https?:\/\/)/i.test(word);
-
-/** Whether *word* names a source, and so starts a part of its own. */
-const isPartStart = (word) => {
-  if (isAddress(word)) return true;
-  const m = /^([a-z][a-z0-9_]*):/.exec(word);
-  return !!m && (PART_SOURCE_TYPES.has(m[1]) || !!customIconSet(word));
-};
-
-/** Whether *part* is a slug subject still holding nothing but its slug: any
- * source but `text:` -- an icon of any set, a logo, a graph, a picture. */
-const isSlugPart = (part) =>
-  (isAddress(part) || (isPartStart(part) && !part.startsWith("text:")))
-  && !part.includes(" ");
-
-/**
- * Where each part of a composite *value* begins and ends, in order.
- *
- * The panel's reading of `split_source_parts` in `imgserv/source_parse.py`, kept as
- * spans because the suggestion list must know which part the caret is in to
- * replace that one and leave the rest of the title standing.
- */
-export function sourcePartSpans(value) {
-  const text = String(value ?? "");
-  const words = [...text.matchAll(/\S+/g)].map((m) => ({ text: m[0], start: m.index }));
-  if (!words.length) return [];
-  const spans = [{ start: words[0].start, end: words[0].start + words[0].text.length }];
-  const textOf = (span) => text.slice(span.start, span.end);
-  for (let i = 1; i < words.length; i++) {
-    const { text: word, start } = words[i];
-    const last = spans[spans.length - 1];
-    if (isPartStart(word) || isSlugPart(textOf(last))) {
-      spans.push({ start, end: start + word.length });
-    } else {
-      last.end = start + word.length;
-    }
-  }
-  return spans.map((s) => ({ ...s, text: textOf(s) }));
-}
-
-/**
- * The span of the part *caret* sits in, or null when it sits in none: between
- * two parts, or past the last, is a part not typed yet and nothing to offer.
- */
-export function partSpanAt(value, caret) {
-  const text = String(value ?? "");
-  const at = Number.isInteger(caret) ? caret : text.length;
-  return sourcePartSpans(text).find((s) => at >= s.start && at <= s.end) || null;
-}
-
-/**
- * Split *value* into the parts drawn side by side, in order -- the mirror of
- * `split_source_parts` in `imgserv/source_parse.py`, which states the rule.
- */
-function splitSourceParts(value) {
-  return sourcePartSpans(value).map(
-    (part, i) => (i > 0 && !isPartStart(part.text) ? `text:${part.text}` : part.text),
-  );
-}
-
-/** `{set, term}` once *value* starts with a registered icon prefix, else null. */
-export function iconQuery(value, providers = iconProviders()) {
-  const m = /^([a-z0-9_-]+):([^?]*)$/.exec(String(value ?? "").trimStart());
-  return m && providers.includes(m[1]) ? { set: m[1], term: m[2].trim().toLowerCase() } : null;
-}
-
-/** The entity being typed after `history:` (lowercased, maybe ""), or null. */
-export function historyQuery(value) {
-  const m = /^history:([^?]*)$/.exec(String(value ?? "").trimStart());
-  return m ? m[1].trim().toLowerCase() : null;
-}
-
-/** Names containing *term*, those starting with it first, at most a screenful. */
-export function matchIconNames(names, term, limit = ICON_SUGGESTION_LIMIT) {
-  if (!term) return names.slice(0, limit);
-  const starts = [];
-  const contains = [];
-  for (const n of names) {
-    const i = n.toLowerCase().indexOf(term);
-    if (i === 0) starts.push(n);
-    else if (i > 0) contains.push(n);
-    if (starts.length >= limit) break;
-  }
-  return starts.concat(contains).slice(0, limit);
-}
-
-/**
- * The `${…` the caret sits inside, or null.
- *
- * A variable is `${domain.object_id}` or `${domain.object_id.attribute}`, so
- * what is typed so far is either an entity id (`stage: "entity"`, `term` the
- * text since the `${`) or, once a second dot has been typed, an attribute of
- * the entity before it (`stage: "attribute"`). `start` is where the `${` begins
- * and `end` the caret, the span a pick replaces. Anything that cannot become a
- * variable -- a closed `${…}`, a space-separated phrase, `${_state}` -- gives null.
- */
-export function variableQuery(value, caret) {
-  const text = String(value ?? "");
-  const end = Number.isInteger(caret) ? caret : text.length;
-  const before = text.slice(0, end);
-  const start = before.lastIndexOf("${");
-  if (start < 0) return null;
-  let inside = before.slice(start + 2).trimStart();
-  // In a calculation (`${round(`, `${sensor.a * `, `${(sensor.a + `) the variable
-  // is what follows the last operator, bracket or comma. `entityStart` says
-  // where it begins so a pick can leave the rest standing, and `func` names
-  // the function the calculation opens with.
-  let func;
-  let entityStart;
-  if (/[-+*/%(,]/.test(inside)) {
-    if (!/^[\w\s.+\-*/%(),]*$/.test(inside)) return null;
-    const wrapped = /^([A-Za-z_]\w*)\s*\(/.exec(inside);
-    if (wrapped && VARIABLE_FUNCTIONS.includes(wrapped[1].toLowerCase())) func = wrapped[1].toLowerCase();
-    const raw = inside.slice(Math.max(...[..."-+*/%(,"].map((c) => inside.lastIndexOf(c))) + 1).trimStart();
-    entityStart = end - raw.length;
-    inside = raw;
-  }
-  if (!/^[A-Za-z0-9_.]*$/.test(inside)) return null;
-  const parts = inside.split(".");
-  if (parts.length > 3) return null;
-  const query = parts.length === 3
-    ? { stage: "attribute", entity: `${parts[0]}.${parts[1]}`.toLowerCase(), term: parts[2].toLowerCase(), start, end }
-    : { stage: "entity", entity: "", term: inside.toLowerCase(), start, end };
-  if (entityStart !== undefined) Object.assign(query, func ? { func, entityStart } : { entityStart });
-  return query;
-}
-
-/** The functions a variable can be wrapped in, in the order they are offered. */
-const VARIABLE_FUNCTIONS = ["round", "min", "max", "abs"];
-
-/** Function names starting with *term*, as list entries ending in `(`. */
-export function matchFunctions(term) {
-  return VARIABLE_FUNCTIONS.filter((f) => f.startsWith(term)).map((f) => ({ id: `${f}(`, name: "function" }));
-}
-
-/**
- * Entities matching *term*, best first: id starts with it, id contains it,
- * then friendly name contains it. `states` is `hass.states`.
- */
-export function matchEntities(states, term, limit = ICON_SUGGESTION_LIMIT) {
-  const ids = Object.keys(states || {}).sort();
-  if (!term) return ids.slice(0, limit).map((id) => ({ id, name: states[id]?.attributes?.friendly_name || "" }));
-  const starts = [];
-  const contains = [];
-  const byName = [];
-  for (const id of ids) {
-    const name = states[id]?.attributes?.friendly_name || "";
-    const i = id.indexOf(term);
-    if (i === 0) starts.push({ id, name });
-    else if (i > 0) contains.push({ id, name });
-    else if (String(name).toLowerCase().includes(term)) byName.push({ id, name });
-  }
-  return starts.concat(contains, byName).slice(0, limit);
-}
-
-/** Names of *entity*'s attributes that hold a plain value and match *term*. */
-export function matchAttributes(states, entity, term, limit = ICON_SUGGESTION_LIMIT) {
-  const attrs = states?.[entity]?.attributes || {};
-  const names = Object.keys(attrs).filter((k) => {
-    const v = attrs[k];
-    return v !== null && typeof v !== "object";
-  }).sort();
-  return matchIconNames(names, term, limit);
-}
-
-/**
- * The panel-side label tokens offered for *term*, as list entries.
- *
- * `${_state}`, `${_queue.…}` and friends are not the backend's variables: they are
- * filled in here, by `_substituteTooltipTokens`, which is why they were missing
- * from this list for as long as it was built out of `hass.states`. *tokens* is
- * the already-gated set the field was wired with — which token can say
- * anything depends on the button, not on the text being typed, so that verdict
- * is reached once at the call site rather than re-derived per keystroke.
- */
-export function matchTooltipTokens(term, tokens) {
-  if (!Array.isArray(tokens) || !tokens.length) return [];
-  const needle = String(term || "").toLowerCase();
-  return tokens
-    .filter((t) => typeof t?.id === "string" && t.id.toLowerCase().startsWith(needle))
-    .map((t) => ({ id: t.id, name: t.name || "" }));
-}
-
-/**
- * `${_device.media_title_prev}` and friends: the page player's queue, read as
- * if the neighbouring tracks were attributes of the player. Mirrors
- * `DEVICE_QUEUE_ATTRIBUTES` in `config/media_queue/alias.py`.
- */
-export const DEVICE_QUEUE_ATTRIBUTES = {
-  media_title_prev: "prev_song",
-  media_title_next: "next_song",
-  media_artist_prev: "prev_artist",
-  media_artist_next: "next_artist",
-};
-
-/**
- * What `${_device.…}` can ask about the device rather than about its state.
- * Mirrors `DEVICE_FACTS` in `shared/tokens.py`: offered on every page, in
- * alphabetical order, which is the order the editor offers them in.
- *
- * `friendly_name` says what `${_device}` says, and both are offered.
- */
-export const DEVICE_FACTS = [
-  "area_name", "friendly_name", "label_names",
-  "manufacturer", "model", "sw_version",
-];
-
-/**
- * One of `DEVICE_FACTS` as the whole variable, mirroring
- * `DEVICE_FACT_TOKEN_RE`. A fresh one each time: a global regexp remembers
- * where it got to, and one shared between callers would start reading from
- * the middle.
- */
-export function deviceFactTokenRe() {
-  return new RegExp(`\\$\\{\\s*_device\\.(${DEVICE_FACTS.join("|")})\\s*\\}`, "g");
-}
-
-/** `entity.attribute` -- or, for a queue name above, its queue sensor's. */
-export function deviceAttribute(entity, attribute) {
-  const mapped = DEVICE_QUEUE_ATTRIBUTES[String(attribute).toLowerCase()];
-  return mapped ? `sensor.${entity.split(".").slice(1).join(".")}_queue.${mapped}` : `${entity}.${attribute}`;
-}
-
-/**
- * `${_device}` and `${_device.attribute}` matching *term*, for a field that
- * knows its page's device (*device*: `{entity, name, facts}`); else nothing.
- * The attributes are the page entity's, under the alias; each fact is
- * offered with what it says beside it, `model` with its `BSB002`.
- */
-export function matchDeviceAlias(states, device, term, limit = ICON_SUGGESTION_LIMIT) {
-  if (!device) return [];
-  const alias = "_device";
-  if (term.startsWith(`${alias}.`)) {
-    const typed = term.slice(alias.length + 1);
-    // The facts come first: they are what the device itself says, so they are
-    // offered on every page -- a hub, with no state to read an attribute from,
-    // can still answer these.
-    const facts = DEVICE_FACTS.filter((f) => f.startsWith(typed.toLowerCase()));
-    // What the fact says, beside it. A fact the integration never filled in
-    // gets no note, which is the same thing it will draw: nothing.
-    const fact = (attr) => ({
-      id: `${alias}.${attr}`, name: String(device.facts?.[attr] ?? ""),
-    });
-    if (!device.entity) return facts.slice(0, limit).map(fact);
-    // The queue names are offered on a player whose queue the integration reads.
-    const queue = states[deviceAttribute(device.entity, "media_title_prev").split(".").slice(0, 2).join(".")]
-      ? Object.keys(DEVICE_QUEUE_ATTRIBUTES).filter((a) => a.startsWith(typed.toLowerCase()))
-      : [];
-    const attrs = matchAttributes(states, device.entity, typed, limit)
-      // A fact is read from the device, not from the entity attribute it is
-      // spelled after. It is already offered above, as the fact it is, and
-      // must not appear again here as an attribute it would not be read as.
-      .filter((attr) => !DEVICE_FACTS.includes(attr));
-    return [
-      ...facts.map(fact),
-      ...[...attrs, ...queue].map((attr) => ({ id: `${alias}.${attr}`, name: "" })),
-    ].slice(0, limit);
-  }
-  return alias.startsWith(term) ? [{ id: alias, name: device.name || device.entity || "" }] : [];
-}
-
-/**
- * *value* with the `${…` described by *query* completed to `${pick}`.
- * What is left of the word after the caret and a closing brace already there are replaced, not doubled. Returns the new text
- * and where the caret goes: just before the `}`, so `.attribute` can follow.
- */
-export function applyVariablePick(value, query, pick) {
-  const text = String(value ?? "");
-  const isFunction = pick.endsWith("(");
-  const key = query.stage === "attribute" ? `${query.entity}.${pick}` : pick;
-  const calculation = query.entityStart !== undefined;
-  const head = calculation ? text.slice(0, query.entityStart) : `${text.slice(0, query.start)}\${`;
-  const before = head + key;
-  const opened = before.slice(before.lastIndexOf("${"));
-  const open = (opened.match(/\(/g) || []).length - (opened.match(/\)/g) || []).length;
-  const tail = text.slice(query.end).replace(/^[A-Za-z0-9_.]*/, "");
-  // In a calculation what follows the caret up to the variable's own `}`
-  // (`, 2)`, ` + 1`) stays as typed; only brackets and the brace still missing
-  // are supplied. Elsewhere that stretch is dropped.
-  const m = /^([^{}$]*)\}/.exec(tail);
-  const inside = m && (calculation || /^\s*$/.test(m[1])) ? m[1] : "";
-  const rest = m && (calculation || /^\s*$/.test(m[1])) ? tail.slice(m[0].length) : tail;
-  const kept = calculation ? inside : "";
-  const missing = Math.max(open - (inside.match(/\)/g) || []).length, 0);
-  return { value: `${before}${kept}${")".repeat(missing)}}${rest}`, caret: before.length, isFunction };
 }
 
 /** The IR code the first step of *config* sends, or `undefined` if it sends none. */
@@ -1162,16 +774,7 @@ export const HelpersMixin = {
     // the field would be cut at the card's edge and arrowing would move into
     // options nobody can see. It is shown in the top layer instead, placed
     // against the field, below it or above when there is no room below.
-    const place = () => {
-      const r = input.getBoundingClientRect?.();
-      if (!r || !list) return;
-      const room = (globalThis.innerHeight || 0) - r.bottom;
-      const above = room < 200 && r.top > room;
-      list.style.left = `${r.left}px`;
-      list.style.width = `${r.width}px`;
-      list.style.top = above ? "auto" : `${r.bottom + 2}px`;
-      list.style.bottom = above ? `${(globalThis.innerHeight || 0) - r.top + 2}px` : "auto";
-    };
+    const place = () => this._placeMediaPopover(input, list);
     const follow = () => { if (matches.length) place(); };
     const unfollow = () => {
       globalThis.removeEventListener?.("scroll", follow, true);
@@ -1235,33 +838,15 @@ export const HelpersMixin = {
     // text and leaves the field being edited, with the caret before the `}`
     // so `.attribute` can follow. Nothing is committed until the user is done.
     const openVariables = (query) => {
-      const states = this._hass?.states || {};
       seq += 1;
-      // Not inside a calculation: `${round(_state)}` is not a thing a label
-      // token can be part of, where `_device.attribute` genuinely is.
-      const plain = query.stage === "entity" && query.entityStart === undefined;
-      const label = plain ? matchTooltipTokens(query.term, tokens) : [];
-      // Offered inside a calculation too, where `_device.attribute` is a variable.
-      const alias = query.stage === "entity" ? matchDeviceAlias(states, device, query.term) : [];
-      const found = query.stage === "attribute"
-        ? matchAttributes(states, query.entity, query.term).map((id) => ({ id, name: "" }))
-        : [
-          // First: a short, exact list of what this button can say, ahead of
-          // hundreds of entities that merely start with the same letter.
-          ...label,
-          ...alias,
-          ...(query.term.startsWith("_device.") || query.term.startsWith("_queue.") ? [] : [
-            ...matchFunctions(query.term),
-            ...matchEntities(states, query.term),
-          ]),
-        ];
+      const found = this._mediaVariableSuggestions(query, device, tokens);
       if (!found.length || !list) return close();
       matches = found.map((f) => f.id);
       variable = query;
       part = null;
-      list.innerHTML = found.map((f, i) =>
-        `<li class="liza-media-option" role="option" id="${listId}-${i}" data-value="${this._esc(f.id)}" aria-selected="false"><span>${this._esc(f.id)}</span>${f.name ? `<span class="liza-media-note">${this._esc(f.name)}</span>` : ""}</li>`,
-      ).join("");
+      list.innerHTML = this._renderMediaSuggestionItems(
+        listId, found.map((f) => ({ value: f.id, label: f.id, note: f.name })),
+      );
       show();
     };
     // A part is not the whole value: picking replaces that part and leaves
@@ -1289,9 +874,9 @@ export const HelpersMixin = {
       if (!found.length || !list) return close();
       matches = found.map((f) => `history:${f.id}`);
       variable = null;
-      list.innerHTML = found.map((f, i) =>
-        `<li class="liza-media-option" role="option" id="${listId}-${i}" data-value="${this._esc(matches[i])}" aria-selected="false"><span>${this._esc(f.id)}</span>${f.name ? `<span class="liza-media-note">${this._esc(f.name)}</span>` : ""}</li>`,
-      ).join("");
+      list.innerHTML = this._renderMediaSuggestionItems(
+        listId, found.map((f, i) => ({ value: matches[i], label: f.id, note: f.name })),
+      );
       show();
     };
     const open = async () => {
@@ -1316,9 +901,7 @@ export const HelpersMixin = {
       variable = null;
       part = here;
       if (!matches.length) return close();
-      list.innerHTML = matches.map((v, i) =>
-        `<li class="liza-media-option" role="option" id="${listId}-${i}" data-value="${this._esc(v)}" aria-selected="false">${this._renderIconHtml(v, 20)}<span>${this._esc(v)}</span></li>`,
-      ).join("");
+      list.innerHTML = this._renderMediaSuggestionItems(listId, matches, { icon: true });
       show();
     };
 
@@ -1363,6 +946,52 @@ export const HelpersMixin = {
       input.value = li.dataset.value;
       commit(input.value);
     });
+  },
+
+  /** Position a media suggestion popover below *input*, or above when room is tight. */
+  _placeMediaPopover(input, list) {
+    const r = input.getBoundingClientRect?.();
+    if (!r || !list) return;
+    const room = (globalThis.innerHeight || 0) - r.bottom;
+    const above = room < 200 && r.top > room;
+    list.style.left = `${r.left}px`;
+    list.style.width = `${r.width}px`;
+    list.style.top = above ? "auto" : `${r.bottom + 2}px`;
+    list.style.bottom = above ? `${(globalThis.innerHeight || 0) - r.top + 2}px` : "auto";
+  },
+
+  /** Build `{id, name}` variable suggestions for an in-progress `${…` *query*. */
+  _mediaVariableSuggestions(query, device, tokens) {
+    const states = this._hass?.states || {};
+    // Not inside a calculation: `${round(_state)}` is not a thing a label
+    // token can be part of, where `_device.attribute` genuinely is.
+    const plain = query.stage === "entity" && query.entityStart === undefined;
+    const label = plain ? matchTooltipTokens(query.term, tokens) : [];
+    // Offered inside a calculation too, where `_device.attribute` is a variable.
+    const alias = query.stage === "entity" ? matchDeviceAlias(states, device, query.term) : [];
+    return query.stage === "attribute"
+      ? matchAttributes(states, query.entity, query.term).map((id) => ({ id, name: "" }))
+      : [
+        // First: a short, exact list of what this button can say, ahead of
+        // hundreds of entities that merely start with the same letter.
+        ...label,
+        ...alias,
+        ...(query.term.startsWith("_device.") || query.term.startsWith("_queue.") ? [] : [
+          ...matchFunctions(query.term),
+          ...matchEntities(states, query.term),
+        ]),
+      ];
+  },
+
+  /** Render `<li class="liza-media-option">` items for a suggestion list. */
+  _renderMediaSuggestionItems(listId, items, { icon = false } = {}) {
+    return items.map((item, i) => {
+      const value = icon ? item : item.value;
+      const body = icon
+        ? `${this._renderIconHtml(value, 20)}<span>${this._esc(value)}</span>`
+        : `<span>${this._esc(item.label)}</span>${item.note ? `<span class="liza-media-note">${this._esc(item.note)}</span>` : ""}`;
+      return `<li class="liza-media-option" role="option" id="${listId}-${i}" data-value="${this._esc(value)}" aria-selected="false">${body}</li>`;
+    }).join("");
   },
 
   // ── Pictures as the remote is sent them ──────────────────────────────
@@ -2084,7 +1713,7 @@ export const HelpersMixin = {
    */
   _pageTitleShown(page) {
     const shownPage = this._variablesOff() && typeof page?.title === "string"
-      ? { ...page, title: page.title.replace(/\$\{[^{}]*\}/g, "") }
+      ? { ...page, title: this._emptyTitleVariables(page.title) }
       : page;
     const title = this._pageTitle(shownPage);
     if (!title.includes("${")) return title;
@@ -2784,6 +2413,43 @@ export const HelpersMixin = {
   },
 
   /**
+   * Drop `${…}` expressions from a page title without leaving broken picture
+   * parts. Mirrors `empty_variables` in `shared/tokens.py`.
+   */
+  _emptyTitleVariables(text) {
+    if (typeof text !== "string" || !text.includes("${")) return text;
+    const low = text.trim().toLowerCase();
+    if (["http://", "https://", "ha://", "imgserv://", "local://", "data:", "/"].some((p) => low.startsWith(p))) {
+      return "";
+    }
+    const MARK = "\uE000";
+    const masked = text.replace(/\$\{[^{}]*\}/g, MARK);
+    const emptyWords = (words) => {
+      const cleaned = words.replaceAll(MARK, "").replace(/ {2,}/g, " ").trim();
+      if (!cleaned) return "";
+      const q = cleaned.indexOf("?");
+      if (q < 0 || !cleaned.slice(q + 1).includes("=")) return cleaned;
+      const body = cleaned.slice(0, q).trim();
+      return body ? `${body}${cleaned.slice(q)}` : "";
+    };
+    const kept = [];
+    for (const part of splitSourceParts(masked)) {
+      if (!part.includes(MARK)) {
+        kept.push(part);
+        continue;
+      }
+      if (part.startsWith("text:")) {
+        const cleaned = emptyWords(part.slice(5));
+        if (cleaned) kept.push(`text:${cleaned}`);
+      } else if (!this._isMediaSource(part) && !part.startsWith("file:")) {
+        const cleaned = emptyWords(part);
+        if (cleaned) kept.push(cleaned);
+      }
+    }
+    return kept.join(" ");
+  },
+
+  /**
    * The title image the remote draws for *page*, trimmed. Entity variables
    * read as they do there; one with no value leaves the strip blank, exactly
    * as `device_sync` sends it.
@@ -2791,7 +2457,7 @@ export const HelpersMixin = {
   _resolvedPageTitle(page) {
     let title = page?.title;
     if (this._variablesOff() && typeof title === "string") {
-      title = title.replace(/\$\{[^{}]*\}/g, "");
+      title = this._emptyTitleVariables(title);
     }
     return String(this._resolveImageVariables(this._expandPageDevice(title, page)) || "").trim();
   },
@@ -3243,29 +2909,7 @@ export const HelpersMixin = {
     }
 
     const ha = !!globalThis.customElements?.get?.("ha-dialog");
-    const dlg = document.createElement(ha ? "ha-dialog" : "dialog");
-    dlg.className = "add-page-overlay";
-    if (labelledBy) dlg.setAttribute("aria-labelledby", labelledBy);
-    // Without this a reader announces the dialog's name and its focused
-    // control and nothing else, so the body text -- which is the whole point
-    // of a confirmation -- was never spoken.
-    if (describedBy) dlg.setAttribute("aria-describedby", describedBy);
-    if (ha) {
-      // The caller's content carries the heading, so HA's header row (title
-      // and close button) is left out rather than drawn empty.
-      dlg.setAttribute("without-header", "");
-      if (role === "alertdialog") dlg.setAttribute("type", "alert");
-      if (canClose) dlg.setAttribute("prevent-scrim-close", "");
-    } else if (role) {
-      dlg.setAttribute("role", role);
-    }
-    dlg.innerHTML = innerHtml;
-    if (ha && labelledBy) {
-      // ha-dialog's <dialog> sits in its own shadow root, where an IDREF into
-      // this content cannot reach; it takes its name as text instead.
-      const heading = dlg.querySelector(`#${globalThis.CSS?.escape?.(labelledBy) ?? labelledBy}`);
-      if (heading) dlg.accessibleLabel = heading.textContent.replace(/\s+/g, " ").trim();
-    }
+    const dlg = this._createModalElement(innerHtml, ha, { labelledBy, describedBy, role, canClose });
 
     dlg._onOverlayClose = onClose;
     let finished = false;
@@ -3291,6 +2935,40 @@ export const HelpersMixin = {
       finish();
     };
 
+    this._presentModalElement(sr, dlg, ha, close, finish, canClose);
+    return { dlg, close };
+  },
+
+  /** Create and configure a `<ha-dialog>` or native `<dialog>` element. */
+  _createModalElement(innerHtml, ha, { labelledBy, describedBy, role, canClose }) {
+    const dlg = document.createElement(ha ? "ha-dialog" : "dialog");
+    dlg.className = "add-page-overlay";
+    if (labelledBy) dlg.setAttribute("aria-labelledby", labelledBy);
+    // Without this a reader announces the dialog's name and its focused
+    // control and nothing else, so the body text -- which is the whole point
+    // of a confirmation -- was never spoken.
+    if (describedBy) dlg.setAttribute("aria-describedby", describedBy);
+    if (ha) {
+      // The caller's content carries the heading, so HA's header row (title
+      // and close button) is left out rather than drawn empty.
+      dlg.setAttribute("without-header", "");
+      if (role === "alertdialog") dlg.setAttribute("type", "alert");
+      if (canClose) dlg.setAttribute("prevent-scrim-close", "");
+    } else if (role) {
+      dlg.setAttribute("role", role);
+    }
+    dlg.innerHTML = innerHtml;
+    if (ha && labelledBy) {
+      // ha-dialog's <dialog> sits in its own shadow root, where an IDREF into
+      // this content cannot reach; it takes its name as text instead.
+      const heading = dlg.querySelector(`#${globalThis.CSS?.escape?.(labelledBy) ?? labelledBy}`);
+      if (heading) dlg.accessibleLabel = heading.textContent.replace(/\s+/g, " ").trim();
+    }
+    return dlg;
+  },
+
+  /** Wire close/focus listeners for a modal and present it on *sr*. */
+  _presentModalElement(sr, dlg, ha, close, finish, canClose) {
     if (ha) {
       // Every way out ends here: Escape, the scrim, a [data-dialog="close"]
       // button, and `close` above.
@@ -3316,7 +2994,7 @@ export const HelpersMixin = {
       });
       sr.appendChild(dlg);
       dlg.open = true;
-      return { dlg, close };
+      return;
     }
 
     // Escape. Prevented so the browser does not close it underneath us and
@@ -3337,7 +3015,6 @@ export const HelpersMixin = {
 
     sr.appendChild(dlg);
     dlg.showModal();
-    return { dlg, close };
   },
 
   /** Focus a control that may still be drawing. Home Assistant's elements

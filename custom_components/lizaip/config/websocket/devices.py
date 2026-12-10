@@ -521,6 +521,42 @@ async def ws_restore_config(hass: HomeAssistant, connection: websocket_api.Activ
     await _apply_restore(hass, connection, msg, device_id, parsed)
 
 
+class _RestoreProgress:
+    """Streams restore step events back to the panel without blocking restore on disconnect."""
+
+    def __init__(
+        self,
+        connection: websocket_api.ActiveConnection,
+        msg_id: int,
+        log: logging.LoggerAdapter[logging.Logger] | Any,
+    ) -> None:
+        self._connection = connection
+        self._msg_id = msg_id
+        self._log = log
+        # Closing the panel does not stop the restore: the files are written by
+        # then, and a remote left half-wiped is worse than one finished unwatched.
+        self._watching = True
+        self.current_step = "files"
+
+    def stop_watching(self) -> None:
+        self._watching = False
+
+    def send(self, event: dict[str, Any]) -> None:
+        if self._watching:
+            try:
+                self._connection.send_message(
+                    {"id": self._msg_id, "type": "event", "event": event}
+                )
+            except Exception:
+                self._watching = False
+                self._log.debug("Lost the restore progress connection", exc_info=True)
+
+    def step(self, key: str) -> None:
+        self.current_step = key
+        self.send({"event": "progress", "step": key, "index": RESTORE_STEPS.index(key),
+                   "total": len(RESTORE_STEPS)})
+
+
 async def _apply_restore(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any], device_id: str, parsed: dict[str, Any]
 ) -> None:
@@ -530,43 +566,17 @@ async def _apply_restore(
     """
     log = device_id_logger(_LOGGER, hass, device_id)
     store = find_store(hass)
+    progress = _RestoreProgress(connection, msg["id"], log)
 
-    # Closing the panel does not stop the restore: the files are written by
-    # then, and a remote left half-wiped is worse than one finished unwatched.
-    watching = True
-
-    def _stop_watching() -> None:
-        nonlocal watching
-        watching = False
-
-    current_step = "files"
-
-    def send(event: dict[str, Any]) -> None:
-        nonlocal watching
-        if watching:
-            try:
-                connection.send_message(
-                    {"id": msg["id"], "type": "event", "event": event}
-                )
-            except Exception:
-                watching = False
-                log.debug("Lost the restore progress connection", exc_info=True)
-
-    def step(key: str) -> None:
-        nonlocal current_step
-        current_step = key
-        send({"event": "progress", "step": key, "index": RESTORE_STEPS.index(key),
-              "total": len(RESTORE_STEPS)})
-
-    connection.subscriptions[msg["id"]] = _stop_watching
+    connection.subscriptions[msg["id"]] = progress.stop_watching
     connection.send_result(msg["id"])
     # A subscription's result is consumed as its acknowledgement and never
     # reaches the caller, so the step table travels as an event.
-    send({"event": "steps", "steps": list(RESTORE_STEPS)})
+    progress.send({"event": "steps", "steps": list(RESTORE_STEPS)})
 
     files_restored = False
     try:
-        step(current_step)
+        progress.step(progress.current_step)
         # The swap and the forgetting are one change: a save that slipped
         # between them could write the configuration this is replacing back
         # out, or sweep away pages it just put there using stale page ids.
@@ -580,9 +590,9 @@ async def _apply_restore(
                 # non-admin restoring it is the author of every step in it.
                 user = getattr(connection, "user", None)
                 if user is not None and not user.is_admin:
-                    await store.async_stamp_restored(device_id, user)
+                    await store.async_stamp_restored_locked(device_id, user)
 
-        step("reload")
+        progress.step("reload")
         # The archive may have brought a theme with it, and a page resolving a
         # theme the registry has not read yet draws the default look instead.
         await async_reload_themes(hass)
@@ -595,9 +605,9 @@ async def _apply_restore(
         log.info("Restored %d configuration file(s)", parsed["file_count"])
 
         entry = hass.config_entries.async_get_entry(msg["entry_id"])
-        remote = await _resync_after_restore(hass, entry, step, send, log)
+        remote = await _resync_after_restore(hass, entry, progress.step, progress.send, log)
 
-        send({
+        progress.send({
             "event": "done",
             "success": True,
             "device_id": device_id,
@@ -607,12 +617,12 @@ async def _apply_restore(
             "remote": remote,
         })
     except Exception as err:
-        log.exception("Restoring the configuration failed during %s", current_step)
-        send({
+        log.exception("Restoring the configuration failed during %s", progress.current_step)
+        progress.send({
             "event": "error",
             "code": "failed",
             "message": str(err),
-            "step": current_step,
+            "step": progress.current_step,
             "files_restored": files_restored,
         })
 

@@ -265,7 +265,7 @@ class _Mechanics:
 
 
 def _resolve_selected_control(
-    hass: HomeAssistant, entry_id: str, slider_key: str,
+    hass: HomeAssistant, entry_id: str, slider_key: str, log: DeviceLogger,
 ) -> dict[str, Any] | None:
     """The mechanics of the currently selected device, or None.
 
@@ -281,14 +281,18 @@ def _resolve_selected_control(
     resolved = resolve_control(hass, entity_id, get_selected_control(entry_id))
     if not resolved:
         return None
-    _log_for(hass, entry_id).debug(
+    log.debug(
         "Slider %s: driving %s → %s", slider_key, entity_id, resolved["control"],
     )
     return resolved
 
 
 def _resolve_selection_config(
-    hass: HomeAssistant, entry_id: str, slider_cfg: dict[str, Any], slider_key: str,
+    hass: HomeAssistant,
+    entry_id: str,
+    slider_cfg: dict[str, Any],
+    slider_key: str,
+    log: DeviceLogger | None = None,
 ) -> dict[str, Any] | None:
     """Turn a selection-following target into concrete mechanics, or None.
 
@@ -306,8 +310,8 @@ def _resolve_selection_config(
     None means the caller must not start a gesture at all; storing no state is
     what makes a failed start self-healing.
     """
-    log = _log_for(hass, entry_id)
-    resolved = _resolve_selected_control(hass, entry_id, slider_key)
+    log = log or _log_for(hass, entry_id)
+    resolved = _resolve_selected_control(hass, entry_id, slider_key, log)
     if resolved:
         override = get_selected_factor(entry_id)
         stored = override if override is not None else slider_cfg.get("factor")
@@ -427,6 +431,7 @@ def _pinned_config(
     slider_cfg: dict[str, Any],
     slider_key: str,
     gesture: str,
+    log: DeviceLogger,
 ) -> dict[str, Any] | None:
     """The mechanics a selection-following gesture is pinned to, or None to bail.
 
@@ -436,7 +441,7 @@ def _pinned_config(
     flight, so a selection made during a gesture takes effect on the next one.
     """
     if gesture == _TOUCH_START:
-        return _resolve_selection_config(hass, entry_id, slider_cfg, slider_key)
+        return _resolve_selection_config(hass, entry_id, slider_cfg, slider_key, log)
 
     resolved = (_live_touch(state_key) or {}).get("resolved")
     if not resolved:
@@ -445,7 +450,7 @@ def _pinned_config(
         # would make every later touch read as a slide and bail here again,
         # killing the slider until the staleness cutoff.
         _drop_touch(state_key)
-        _log_for(hass, entry_id).debug(
+        log.debug(
             "Slider %s: '%s' with no resolved target — ignoring", slider_key, gesture,
         )
     return resolved
@@ -520,9 +525,9 @@ async def _do_start(
     slider_key: str,
     position: float | None,
     pinned_cfg: dict[str, Any] | None,
+    log: DeviceLogger,
 ) -> None:
     """Pin the zero-point and base value a drag is measured from."""
-    log = _log_for(hass, state_key[0])
     if position is None:
         # Pinning a guessed zero-point would make every later slide wrong.
         log.warning("Slider %s: touch_start without a position — ignoring", slider_key)
@@ -545,13 +550,14 @@ async def _do_slide(
     mech: _Mechanics,
     slider_key: str,
     position: float | None,
+    log: DeviceLogger,
 ) -> None:
     """Write the value the finger has moved to, unless it is being throttled."""
     touch = _live_touch(state_key)
     if not touch:
         return
     if position is None:
-        _log_for(hass, entry_id).debug(
+        log.debug(
             "Slider %s: slide without a position — ignoring", slider_key,
         )
         return
@@ -585,7 +591,7 @@ async def _do_slide(
     # Already predicted above, whether or not the position had moved.
     await _write(
         hass, mech, touch, _SLIDE, slider_key, position,
-        predict=False, log=_log_for(hass, entry_id),
+        predict=False, log=log,
     )
     # Only after the write landed. `last_pos` is the record of what reached the
     # entity, and `touch_end` skips its commit when the final position matches
@@ -602,6 +608,7 @@ async def _do_end(
     slider_key: str,
     position: float | None,
     interaction: str,
+    log: DeviceLogger,
 ) -> None:
     """Commit whatever the throttle held back, never throttled itself.
 
@@ -609,7 +616,6 @@ async def _do_end(
     falling back to `pending_pos` matters because the tail of a drag may exist
     nowhere else.
     """
-    log = _log_for(hass, state_key[0])
     touch = _live_touch(state_key, pop=True)
     final_pos = position if position is not None else (touch or {}).get("pending_pos")
     if touch and final_pos is not None and final_pos != touch.get("last_pos"):
@@ -768,7 +774,7 @@ async def _execute_slider_action(
         # one implementation of the drag: from here down there is only a target
         # entity and a range.
         pinned_cfg = _pinned_config(
-            hass, entry_id, state_key, slider_cfg, slider_key, gesture,
+            hass, entry_id, state_key, slider_cfg, slider_key, gesture, log,
         )
         if pinned_cfg is None:
             return
@@ -788,10 +794,10 @@ async def _execute_slider_action(
         return
 
     if gesture == _TOUCH_START:
-        await _do_start(hass, state_key, mech, slider_key, position, pinned_cfg)
+        await _do_start(hass, state_key, mech, slider_key, position, pinned_cfg, log)
     elif gesture == _SLIDE:
-        await _do_slide(hass, entry_id, state_key, mech, slider_key, position)
+        await _do_slide(hass, entry_id, state_key, mech, slider_key, position, log)
     elif gesture == _TOUCH_END:
-        await _do_end(hass, state_key, mech, slider_key, position, interaction)
+        await _do_end(hass, state_key, mech, slider_key, position, interaction, log)
     else:
         log.debug("Slider %s: unhandled interaction '%s'", slider_key, interaction)

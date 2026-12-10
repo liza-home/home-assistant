@@ -177,45 +177,7 @@ class LizaIPConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             (e for e in self._async_current_entries() if e.unique_id == unique_id), None
         )
         if existing is not None:
-            self._update_from_discovery(existing)
-            if self.discovered_ips:
-                log = self._log_for(unique_id)
-                cfg = await self._async_read_ha_config(self.discovered_ips)
-                stored_host = (
-                    str(cfg.get("ha_hostname") or "").strip() if cfg else ""
-                )
-                if cfg is None:
-                    # Not rounded down to "fine". A device we could not ask is
-                    # exactly the one that may be sitting there unprovisioned,
-                    # and saying nothing is how it stays that way.
-                    log.warning(
-                        "Could not read the Home Assistant address from the "
-                        "known device at %s — leaving it alone rather than "
-                        "re-provisioning a device that may not need it",
-                        self.discovered_ips,
-                    )
-                elif not stored_host:
-                    log.info(
-                        "Known device has no Home Assistant address "
-                        "(factory reset?) — re-provisioning",
-                    )
-                    self._spawn_provisioning(
-                        self._try_reprovision(self.discovered_ips),
-                        what="factory_reset",
-                    )
-                elif await self._async_address_is_stale(cfg, unique_id):
-                    self._spawn_provisioning(
-                        self._reprovision_unless_it_connects(
-                            unique_id, self.discovered_ips, cfg
-                        ),
-                        what="stale_address",
-                    )
-                else:
-                    log.debug(
-                        "Re-discovery of a known device, already provisioned "
-                        "— skipping re-provision",
-                    )
-            return self.async_abort(reason="already_configured")
+            return await self._async_handle_known_zeroconf(existing, unique_id)
 
         self._abort_if_unique_id_configured(updates={"sw_version": self.sw_version})
 
@@ -232,6 +194,50 @@ class LizaIPConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self.device_name = f"{MODEL} ({firmware_name})" if firmware_name else f"{MODEL} {self.discovered_ip}"
         self.context["title_placeholders"] = {"name": self.device_name}
         return await self.async_step_confirm()
+
+    async def _async_handle_known_zeroconf(
+        self, existing: config_entries.ConfigEntry, unique_id: str,
+    ) -> ConfigFlowResult:
+        """Update discovery metadata and re-provision a known remote if needed."""
+        self._update_from_discovery(existing)
+        if self.discovered_ips:
+            log = self._log_for(unique_id)
+            cfg = await self._async_read_ha_config(self.discovered_ips)
+            stored_host = (
+                str(cfg.get("ha_hostname") or "").strip() if cfg else ""
+            )
+            if cfg is None:
+                # Not rounded down to "fine". A device we could not ask is
+                # exactly the one that may be sitting there unprovisioned,
+                # and saying nothing is how it stays that way.
+                log.warning(
+                    "Could not read the Home Assistant address from the "
+                    "known device at %s — leaving it alone rather than "
+                    "re-provisioning a device that may not need it",
+                    self.discovered_ips,
+                )
+            elif not stored_host:
+                log.info(
+                    "Known device has no Home Assistant address "
+                    "(factory reset?) — re-provisioning",
+                )
+                self._spawn_provisioning(
+                    self._try_reprovision(self.discovered_ips),
+                    what="factory_reset",
+                )
+            elif await self._async_address_is_stale(cfg, unique_id):
+                self._spawn_provisioning(
+                    self._reprovision_unless_it_connects(
+                        unique_id, self.discovered_ips, cfg
+                    ),
+                    what="stale_address",
+                )
+            else:
+                log.debug(
+                    "Re-discovery of a known device, already provisioned "
+                    "— skipping re-provision",
+                )
+        return self.async_abort(reason="already_configured")
 
     @property
     def _device_port(self) -> int:

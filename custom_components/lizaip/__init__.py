@@ -11,7 +11,7 @@ import logging
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from homeassistant.config_entries import SOURCE_SYSTEM, ConfigEntry
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_CORE_CONFIG_UPDATE, Platform
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import (
@@ -48,7 +48,7 @@ from .config.page_limit import CONF_MAX_PAGES, CONF_MAX_PAGES_ENABLED
 from .config.page_templates.refresh import async_register_service as async_register_refresh_service
 from .imgserv import async_setup_imgserv
 from .ir.entry import async_ensure_ir_entry, async_setup_ir_entry
-from .shared.logs import device_logger
+from .shared.logs import DeviceLogger, device_logger
 from .shared.numbers import to_float
 from .data import LizaIPConfigEntry, LizaIPRuntimeData
 from .runtime import (
@@ -152,8 +152,8 @@ def _async_load_devel(hass: HomeAssistant) -> None:
     """Set up ``lizaip_devel`` alongside lizaIP when it is installed.
 
     Installing the folder is what turns the Devel tab on, and removing it
-    turns it off. It gets one config entry, home of its "Add IR device" button. Started, not awaited -- it depends on
-    lizaIP, and waiting for it here would wait for this very setup to finish.
+    turns it off. Started, not awaited -- it depends on lizaIP, and waiting
+    for it here would wait for this very setup to finish.
     """
     from homeassistant.loader import IntegrationNotFound, async_get_integration
     from homeassistant.setup import async_setup_component
@@ -165,19 +165,12 @@ def _async_load_devel(hass: HomeAssistant) -> None:
             return
         if not await async_setup_component(hass, DEVEL_DOMAIN, {}):
             _LOGGER.warning("%s is installed but could not be set up", DEVEL_DOMAIN)
-            return
-        if not hass.config_entries.async_entries(DEVEL_DOMAIN):
-            await hass.config_entries.flow.async_init(
-                DEVEL_DOMAIN, context={"source": SOURCE_SYSTEM},
-            )
 
     hass.async_create_task(_load(), f"lizaip load {DEVEL_DOMAIN}")
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: LizaIPConfigEntry) -> bool:
-    """Set up one lizaIP device, or the IR devices, from a config entry."""
-    if is_ir_entry(entry):
-        return await async_setup_ir_entry(hass, entry)
+def _register_device(hass: HomeAssistant, entry: LizaIPConfigEntry) -> dr.DeviceEntry:
+    """Create or update the HA device registry entry and its configuration URL."""
     mac: str | None = entry.data.get("device_id")  # stored as MAC string, e.g. "AA:BB:CC:DD:EE:FF"
 
     device = dr.async_get(hass).async_get_or_create(
@@ -238,6 +231,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: LizaIPConfigEntry) -> bo
             entry.entry_id, exc_info=True,
         )
 
+    return device
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: LizaIPConfigEntry) -> bool:
+    """Set up one lizaIP device, or the IR devices, from a config entry."""
+    if is_ir_entry(entry):
+        return await async_setup_ir_entry(hass, entry)
+
+    device = _register_device(hass, entry)
+
     connection = LizaIPConnection(hass, entry, device.id)
     # A setup that failed part-way is never unloaded, so its panel state is
     # carried over for the config side's setup to close (`add_panel_entry`).
@@ -277,43 +280,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: LizaIPConfigEntry) -> bo
 _PANEL_ONLY_OPTIONS = frozenset({CONF_MAX_PAGES, CONF_MAX_PAGES_ENABLED})
 
 
-def _options_listener(
-    device_id: str, entry: LizaIPConfigEntry,
-) -> Callable[[HomeAssistant, LizaIPConfigEntry], Coroutine[Any, Any, None]]:
-    """The entry's update listener: apply what changed, and only that.
+class _OptionsTracker:
+    """Remember the last options, title and demo settings acted on for one entry."""
 
-    Remembers the last options, title and demo settings it acted on, so each
-    update is compared with what the remote already has.
-    """
-    last_demo_mode = bool(entry.options.get(CONF_DEMO_MODE, False))
-    last_demo_dwell = to_float(entry.options.get(CONF_DEMO_MODE_DWELL_TIME))
-    last_demo_swipe = to_float(entry.options.get(CONF_DEMO_MODE_SWIPE_TIME))
-    last_title = entry.title
-    last_options = dict(entry.options)
+    def __init__(self, device_id: str, entry: LizaIPConfigEntry) -> None:
+        self._device_id = device_id
+        self._last_demo_mode = bool(entry.options.get(CONF_DEMO_MODE, False))
+        self._last_demo_dwell = to_float(entry.options.get(CONF_DEMO_MODE_DWELL_TIME))
+        self._last_demo_swipe = to_float(entry.options.get(CONF_DEMO_MODE_SWIPE_TIME))
+        self._last_title = entry.title
+        self._last_options = dict(entry.options)
 
-    async def _options_updated(hass: HomeAssistant, updated: LizaIPConfigEntry) -> None:
-        nonlocal last_demo_mode, last_demo_dwell, last_demo_swipe, last_title, last_options
-        from .config.device_sync import sync_config_to_device
-
-        log = device_logger(_LOGGER, updated)
-
-        if updated.title != last_title:
-            last_title = updated.title
-            _follow_entry_title(hass, device_id, updated.title)
-        # A rename alone changes nothing the remote is sent: its own name is on
-        # no page. Data-only writes (hello facts, zeroconf versions) land here
-        # too, and the hello that caused them already syncs.
-        if dict(updated.options) == last_options:
-            return
-        changed = {
-            key for key in {*updated.options, *last_options}
-            if updated.options.get(key) != last_options.get(key)
-        }
-        last_options = dict(updated.options)
-        # The page limit is the panel's business; nothing on the remote changes.
-        if changed <= _PANEL_ONLY_OPTIONS:
-            return
-
+    async def _async_apply_demo_mode(
+        self, updated: LizaIPConfigEntry, log: DeviceLogger,
+    ) -> None:
         demo_mode = bool(updated.options.get(CONF_DEMO_MODE, False))
         demo_dwell = to_float(updated.options.get(CONF_DEMO_MODE_DWELL_TIME))
         demo_swipe = to_float(updated.options.get(CONF_DEMO_MODE_SWIPE_TIME))
@@ -321,27 +301,53 @@ def _options_listener(
         demo_swipe_cmp = demo_swipe if demo_mode else None
 
         if (
-            demo_mode != last_demo_mode
-            or demo_dwell_cmp != (last_demo_dwell if last_demo_mode else None)
-            or demo_swipe_cmp != (last_demo_swipe if last_demo_mode else None)
+            demo_mode == self._last_demo_mode
+            and demo_dwell_cmp == (self._last_demo_dwell if self._last_demo_mode else None)
+            and demo_swipe_cmp == (self._last_demo_swipe if self._last_demo_mode else None)
         ):
-            try:
-                await updated.runtime_data.connection.set_demo_mode(
-                    demo_mode,
-                    dwell_time=demo_dwell if demo_mode else None,
-                    swipe_time=demo_swipe if demo_mode else None,
-                )
-            except Exception:
-                # Never block options saves when the device is offline.
-                # Keep the previous marker so a later save retries automatically.
-                log.debug(
-                    "DemoMode apply failed; will retry on next options save",
-                    exc_info=True,
-                )
-            else:
-                last_demo_mode = demo_mode
-                last_demo_dwell = demo_dwell
-                last_demo_swipe = demo_swipe
+            return
+
+        try:
+            await updated.runtime_data.connection.set_demo_mode(
+                demo_mode,
+                dwell_time=demo_dwell if demo_mode else None,
+                swipe_time=demo_swipe if demo_mode else None,
+            )
+        except Exception:
+            # Never block options saves when the device is offline.
+            # Keep the previous marker so a later save retries automatically.
+            log.debug(
+                "DemoMode apply failed; will retry on next options save",
+                exc_info=True,
+            )
+        else:
+            self._last_demo_mode = demo_mode
+            self._last_demo_dwell = demo_dwell
+            self._last_demo_swipe = demo_swipe
+
+    async def async_updated(self, hass: HomeAssistant, updated: LizaIPConfigEntry) -> None:
+        from .config.device_sync import sync_config_to_device
+
+        log = device_logger(_LOGGER, updated)
+
+        if updated.title != self._last_title:
+            self._last_title = updated.title
+            _follow_entry_title(hass, self._device_id, updated.title)
+        # A rename alone changes nothing the remote is sent: its own name is on
+        # no page. Data-only writes (hello facts, zeroconf versions) land here
+        # too, and the hello that caused them already syncs.
+        if dict(updated.options) == self._last_options:
+            return
+        changed = {
+            key for key in {*updated.options, *self._last_options}
+            if updated.options.get(key) != self._last_options.get(key)
+        }
+        self._last_options = dict(updated.options)
+        # The page limit is the panel's business; nothing on the remote changes.
+        if changed <= _PANEL_ONLY_OPTIONS:
+            return
+
+        await self._async_apply_demo_mode(updated, log)
 
         try:
             await sync_config_to_device(hass, updated)
@@ -352,7 +358,16 @@ def _options_listener(
                 "Options resync failed; labels follow on next sync", exc_info=True,
             )
 
-    return _options_updated
+
+def _options_listener(
+    device_id: str, entry: LizaIPConfigEntry,
+) -> Callable[[HomeAssistant, LizaIPConfigEntry], Coroutine[Any, Any, None]]:
+    """The entry's update listener: apply what changed, and only that.
+
+    Remembers the last options, title and demo settings it acted on, so each
+    update is compared with what the remote already has.
+    """
+    return _OptionsTracker(device_id, entry).async_updated
 
 
 def _follow_entry_title(hass: HomeAssistant, device_id: str, title: str) -> None:

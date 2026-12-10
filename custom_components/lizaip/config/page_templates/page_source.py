@@ -198,6 +198,69 @@ def pages_fingerprint(
 _PAGES_SEEN: dict[tuple[str, str], tuple[Any, ...]] = {}
 
 
+class _PageWatcher:
+    """Watches CONFIG_CHANGED_EVENT for main-page list changes on listed remotes."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        watched: dict[str, str],
+        on_change: Callable[[], None],
+    ) -> None:
+        from ..const import CONFIG_CHANGED_EVENT
+
+        self._hass = hass
+        self._watched = watched
+        self._on_change = on_change
+        # What the returned unsubscribe stops: a check still reading the store
+        # when the page goes away must not schedule a refresh after it.
+        self._closed = False
+        self._tasks: set[asyncio.Task[Any]] = set()
+        for entry_id in watched:
+            self._start(entry_id, prime=True)
+        self._unlisten = hass.bus.async_listen(
+            CONFIG_CHANGED_EVENT, self._on_config_changed,
+        )
+
+    async def _check(self, entry_id: str, prime: bool = False) -> None:
+        key = (entry_id, self._watched[entry_id])
+        if prime and key in _PAGES_SEEN:
+            return
+        try:
+            pages, overviews = await _remote_pages(self._hass, entry_id)
+        except SourceUnavailable:
+            return
+        if self._closed:
+            return
+        fingerprint = pages_fingerprint(pages, self._watched[entry_id], overviews)
+        before = _PAGES_SEEN.get(key)
+        _PAGES_SEEN[key] = fingerprint
+        if not prime and fingerprint != before:
+            _LOGGER.debug("Pages of %s changed; refreshing its overview", entry_id)
+            self._on_change()
+
+    def _start(self, entry_id: str, prime: bool = False) -> None:
+        task = self._hass.async_create_task(self._check(entry_id, prime))
+        if task is not None:
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+
+    # On the loop: HA runs a listener not marked as a callback in a worker
+    # thread, where scheduling the check is not allowed.
+    @callback
+    def _on_config_changed(self, event: Any) -> None:
+        entry_id = (getattr(event, "data", None) or {}).get("entry_id")
+        if entry_id in self._watched and not self._closed:
+            self._start(entry_id)
+
+    def unsubscribe(self) -> None:
+        self._closed = True
+        self._unlisten()
+        for task in list(self._tasks):
+            task.cancel()
+        self._tasks.clear()
+
+
 def subscribe_pages(
     hass: HomeAssistant, specs: Any, on_change: Callable[[], None]
 ) -> Any | None:
@@ -209,61 +272,10 @@ def subscribe_pages(
     the page list (:func:`pages_fingerprint`) and only a different one
     schedules a refresh.
     """
-    from ..const import CONFIG_CHANGED_EVENT
-
     watched: dict[str, str] = {}
     for spec in specs:
         if isinstance(spec, dict) and spec.get("remote"):
             watched.setdefault(str(spec["remote"]), _exclude(spec))
     if not watched:
         return None
-    # What the returned unsubscribe stops: a check still reading the store
-    # when the page goes away must not schedule a refresh after it.
-    closed = False
-    tasks: set[asyncio.Task[Any]] = set()
-
-    async def _check(entry_id: str, prime: bool = False) -> None:
-        key = (entry_id, watched[entry_id])
-        if prime and key in _PAGES_SEEN:
-            return
-        try:
-            pages, overviews = await _remote_pages(hass, entry_id)
-        except SourceUnavailable:
-            return
-        if closed:
-            return
-        fingerprint = pages_fingerprint(pages, watched[entry_id], overviews)
-        before = _PAGES_SEEN.get(key)
-        _PAGES_SEEN[key] = fingerprint
-        if not prime and fingerprint != before:
-            _LOGGER.debug("Pages of %s changed; refreshing its overview", entry_id)
-            on_change()
-
-    def _start(entry_id: str, prime: bool = False) -> None:
-        task = hass.async_create_task(_check(entry_id, prime))
-        if task is not None:
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
-
-    for entry_id in watched:
-        _start(entry_id, prime=True)
-
-    # On the loop: HA runs a listener not marked as a callback in a worker
-    # thread, where scheduling the check is not allowed.
-    @callback
-    def _on_config_changed(event: Any) -> None:
-        entry_id = (getattr(event, "data", None) or {}).get("entry_id")
-        if entry_id in watched and not closed:
-            _start(entry_id)
-
-    unlisten = hass.bus.async_listen(CONFIG_CHANGED_EVENT, _on_config_changed)
-
-    def _unsubscribe() -> None:
-        nonlocal closed
-        closed = True
-        unlisten()
-        for task in list(tasks):
-            task.cancel()
-        tasks.clear()
-
-    return _unsubscribe
+    return _PageWatcher(hass, watched, on_change).unsubscribe

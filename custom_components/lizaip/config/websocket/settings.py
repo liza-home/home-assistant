@@ -21,6 +21,7 @@ from ...const import DOMAIN
 from ...imgserv.fonts import list_fonts, www_fonts_dir
 from ...imgserv.render_logo import list_logos
 from ...runtime import get_store, resolve_device_id, find_store
+from ...shared.firmware import firmware_allows
 from ...shared.i18n import button_tooltips, get_ui_language, state_words
 from ...shared.icon_defaults import icon_defaults
 from ...shared.icon_urls import resolve_icon_url, resolve_title_url, resolve_tooltip_url
@@ -114,21 +115,25 @@ def icon_options_for_entry(hass: HomeAssistant, entry_id: str) -> dict[str, Any]
     without a reply renders no preview at all.
     """
     entry = hass.config_entries.async_get_entry(entry_id)
-    return _icon_options_reply(getattr(entry, "options", None))
+    return _icon_options_reply(
+        getattr(entry, "options", None),
+        firmware=(getattr(entry, "data", None) or {}).get("sw_version"),
+    )
 
 
-def _icon_options_reply(options: object) -> dict[str, Any]:
+def _icon_options_reply(options: object, *, firmware: object = None) -> dict[str, Any]:
     """The values plus what the gear tab needs to edit them."""
     return {
         "icon_fill_step": read_fill_step(options),
         "icon_fill_enabled": read_fill_enabled(options),
         "icon_color_enabled": read_color_enabled(options),
         "icon_corner_radius": read_corner_radius(options),
-        "variables_enabled": read_variables_enabled(options),
-        "resend_on_page_open": read_resend_on_page_open(options),
+        "variables_enabled": read_variables_enabled(options, firmware=firmware),
+        "resend_on_page_open": read_resend_on_page_open(options, firmware=firmware),
         "variables_interval_ms": read_variables_interval(options),
-        "max_pages_enabled": read_max_pages_enabled(options),
+        "max_pages_enabled": read_max_pages_enabled(options, firmware=firmware),
         "max_pages": read_max_pages(options),
+        "legacy_limits": not firmware_allows(firmware, minimum="11.5.0"),
         "defaults": {
             "icon_fill_step": DEFAULT_ICON_FILL_STEP,
             "icon_fill_enabled": DEFAULT_ICON_FILL_ENABLED,
@@ -240,7 +245,10 @@ def set_icon_options_for_entry(hass: HomeAssistant, entry_id: str, changes: dict
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, **updates},
         )
-    return _icon_options_reply({**entry.options, **updates})
+    return _icon_options_reply(
+        {**entry.options, **updates},
+        firmware=(getattr(entry, "data", None) or {}).get("sw_version"),
+    )
 
 
 @websocket_api.websocket_command({

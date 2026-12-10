@@ -8,12 +8,24 @@ same tuple here.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from typing import Any
 
 __all__ = ["firmware_allows", "parse_firmware"]
 
 _NUMBER = re.compile(r"\d+")
+
+
+@lru_cache(maxsize=64)
+def _parse_firmware_str(version: str) -> tuple[int, ...] | None:
+    parts: list[int] = []
+    for segment in version.strip().lstrip("vV").split("."):
+        found = _NUMBER.match(segment)
+        if not found:
+            break
+        parts.append(int(found.group()))
+    return tuple(parts) or None
 
 
 def parse_firmware(version: Any) -> tuple[int, ...] | None:
@@ -24,13 +36,7 @@ def parse_firmware(version: Any) -> tuple[int, ...] | None:
     """
     if not isinstance(version, str):
         return None
-    parts: list[int] = []
-    for segment in version.strip().lstrip("vV").split("."):
-        found = _NUMBER.match(segment)
-        if not found:
-            break
-        parts.append(int(found.group()))
-    return tuple(parts) or None
+    return _parse_firmware_str(version)
 
 
 def _pad(a: tuple[int, ...], b: tuple[int, ...]) -> tuple[tuple[int, ...], tuple[int, ...]]:

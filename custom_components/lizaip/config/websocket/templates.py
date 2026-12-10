@@ -432,6 +432,51 @@ def _retarget_mapping(
     return {old: new for old, new in mapping.items() if old != new}
 
 
+def _old_device_domain_entities(
+    hass: HomeAssistant, template: dict[str, Any], old_device: str,
+) -> dict[str, str]:
+    """Resolve the old target device's per-domain primary entities."""
+    if not old_device:
+        return {}
+    integrations = selector_integrations((template.get("target_selector") or {}).get("device") or {})
+    integration: str | None
+    if len(integrations) == 1:
+        integration = integrations[0]
+    else:
+        # Of several, the one that owns the old device decides which of its
+        # entities win their domain -- the same answer the picker gave.
+        old_device_entry = dr.async_get(hass).async_get(old_device)
+        integration = (
+            device_integration(hass, old_device_entry, integrations)
+            if old_device_entry and integrations else None
+        )
+    return _resolve_device_domain_entities(hass, old_device, integration)
+
+
+async def _async_rewrite_group_assignments(
+    store: Any,
+    device_id: str,
+    assignments_by_page: dict[int, dict[str, Any]],
+    swapped_by_page: dict[int, dict[str, Any]],
+    mapping: dict[str, str],
+) -> int:
+    """Apply entity rewrites across a template page group and persist changed pages."""
+    buttons_changed = 0
+    pattern = _reference_pattern(mapping) if mapping else None
+    for group_page_id, assignments in assignments_by_page.items():
+        rewritten = swapped_by_page[group_page_id]
+        if pattern is not None:
+            rewritten = _rewrite_assignments(rewritten, pattern, mapping)
+        changed = sum(
+            1 for key in rewritten.keys() | assignments.keys()
+            if rewritten.get(key) != assignments.get(key)
+        )
+        if changed:
+            buttons_changed += changed
+            await store.async_set_assignments(device_id, group_page_id, rewritten)
+    return buttons_changed
+
+
 @websocket_api.websocket_command({
     vol.Required("type"): "lizaip_config/retarget_template_page",
     vol.Required("entry_id"): str,
@@ -488,21 +533,8 @@ async def ws_retarget_template_page(hass: HomeAssistant, connection: websocket_a
         **({"device": target_device} if target_device else {}),
         **({"config_entry": target_config_entry} if target_config_entry else {}),
     }
-    integrations = selector_integrations((template.get("target_selector") or {}).get("device") or {})
-    old_device = old_target.get("device") or ""
-    integration: str | None
-    if len(integrations) == 1:
-        integration = integrations[0]
-    else:
-        # Of several, the one that owns the old device decides which of its
-        # entities win their domain -- the same answer the picker gave.
-        old_device_entry = dr.async_get(hass).async_get(old_device) if old_device else None
-        integration = (
-            device_integration(hass, old_device_entry, integrations)
-            if old_device_entry and integrations else None
-        )
-    old_domain_entities = (
-        _resolve_device_domain_entities(hass, old_device, integration) if old_device else {}
+    old_domain_entities = _old_device_domain_entities(
+        hass, template, old_target.get("device") or "",
     )
 
     # A template that brought pages behind it is moved as one: the subpages
@@ -527,23 +559,13 @@ async def ws_retarget_template_page(hass: HomeAssistant, connection: websocket_a
     for page_assignments in swapped_by_page.values():
         referenced |= _referenced_entities(page_assignments, set())
 
-    buttons_changed = 0
     mapping = _retarget_mapping(
         hass, old_target, new_target, old_domain_entities, new_domain_entities,
         referenced,
     )
-    pattern = _reference_pattern(mapping) if mapping else None
-    for group_page_id, assignments in assignments_by_page.items():
-        rewritten = swapped_by_page[group_page_id]
-        if pattern is not None:
-            rewritten = _rewrite_assignments(rewritten, pattern, mapping)
-        changed = sum(
-            1 for key in rewritten.keys() | assignments.keys()
-            if rewritten.get(key) != assignments.get(key)
-        )
-        if changed:
-            buttons_changed += changed
-            await store.async_set_assignments(device_id, group_page_id, rewritten)
+    buttons_changed = await _async_rewrite_group_assignments(
+        store, device_id, assignments_by_page, swapped_by_page, mapping,
+    )
 
     for group_page in group:
         group_page["template"] = {**group_page["template"], "target": new_target}

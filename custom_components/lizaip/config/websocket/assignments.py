@@ -71,8 +71,7 @@ def _reply_variables(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     entry_id = msg.get("entry_id")
     entries = getattr(hass, "config_entries", None)
     entry = entries.async_get_entry(entry_id) if entry_id and entries is not None else None
-    options = getattr(entry, "options", None)
-    enabled = read_variables_enabled(options)
+    enabled = read_variables_enabled(entry)
     entities: set[str] = set()
     depends: dict[str, list[str]] = {}
     # Off, nothing is read, so the panel has nothing to follow.
@@ -84,7 +83,7 @@ def _reply_variables(hass: HomeAssistant, connection: websocket_api.ActiveConnec
     language = None
     if any("{translate:" in item for item in (*texts, *images)):
         language = get_ui_language(hass, entry)
-    with language_scope(language), variables_scope(options):
+    with language_scope(language), variables_scope(entry):
         answer = {
             "texts": {
                 t: show_variable_marks(substitute_entity_tokens(translate_inline(t), hass))

@@ -994,11 +994,11 @@ updates. Names are case-sensitive; use ASCII letters, digits, `_`, `-`, `+` or
 `.` without spaces, a leading dot or `..`. Use lowercase `.svg` and `.png`
 extensions. A transparent background usually works best.
 
-**Colours and shapes.** PNG files keep their own colours. An SVG can be drawn
-monochrome with `logo:my_logo?fg=white`; full-colour SVG rendering requires
-`cairosvg`, otherwise SVGs fall back to monochrome. An optional
-`my_logo_wide.png` or `my_logo_wide.svg` is chosen automatically when its
-proportions fit the canvas better. Write `logo:my_logo_wide` to select it explicitly.
+**Colours and shapes.** PNG files keep their own colours; SVGs are drawn
+monochrome (for example `logo:my_logo?fg=white`, or the default foreground
+colour). An optional `my_logo_wide.png` or `my_logo_wide.svg` is chosen
+automatically when its proportions fit the canvas better. Write
+`logo:my_logo_wide` to select it explicitly.
 
 **Replacing a bundled logo.** A user file with the same name wins over the
 bundled logo, including its whole upright/wide family. Supply any variants you

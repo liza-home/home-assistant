@@ -148,6 +148,44 @@ async def _reorder_pages_fast(
     fire_config_changed(hass, msg["entry_id"], order_only=order_only)
 
 
+def _merge_submitted_pages(
+    stored_pages: list[dict[str, Any]],
+    submitted_pages: list[dict[str, Any]],
+    is_new: list[bool],
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
+    """Merge submitted page records with stored fields and prune orphaned subpages."""
+    # Preserve page fields the client did not send (template/default_color/etc.):
+    # async_set_pages is handed the whole list, so a field missing here would
+    # be read as removed. The store writes only the files whose content moved,
+    # so a pure reorder touches none of them. Reuses the read the reorder check
+    # already did rather than paying for a second one.
+    stored_by_id = {
+        p["id"]: p for p in stored_pages
+        if isinstance(p, dict) and p.get("id")
+    }
+    merged = []
+    for p, fresh in zip(submitted_pages, is_new):
+        base = {} if fresh else dict(stored_by_id.get(p["id"], {}))
+        base.update(p)
+        page = {"id": base["id"], "title": base.get("title", "")}
+        page.update({k: v for k, v in base.items() if k not in page})
+        merged.append(page)
+
+    # A template may bring pages behind its own. When the panel deletes the
+    # page the user sees, the ones it brought go with it; they are reachable
+    # only from it.
+    kept_ids = {p["id"] for p in merged}
+    orphaned = {
+        p["id"] for p in stored_pages
+        if isinstance(p, dict) and isinstance(p.get("template"), dict)
+        and p["template"].get("instance") not in (None, p["id"])
+        and p["template"]["instance"] not in kept_ids
+    }
+    if orphaned:
+        merged = [p for p in merged if p["id"] not in orphaned]
+    return merged, stored_by_id
+
+
 @websocket_api.websocket_command({
     "type": "lizaip_config/set_pages",
     vol.Required("entry_id"): str,
@@ -188,36 +226,7 @@ async def ws_set_pages(hass: HomeAssistant, connection: websocket_api.ActiveConn
             reserved_ids.add(new_id)
             minted_ids.add(new_id)
 
-    # Preserve page fields the client did not send (template/default_color/etc.):
-    # async_set_pages is handed the whole list, so a field missing here would
-    # be read as removed. The store writes only the files whose content moved,
-    # so a pure reorder touches none of them. Reuses the read the reorder check
-    # already did rather than paying for a second one.
-    stored_by_id = {
-        p["id"]: p for p in stored_pages
-        if isinstance(p, dict) and p.get("id")
-    }
-    merged = []
-    for p, fresh in zip(pages, is_new):
-        base = {} if fresh else dict(stored_by_id.get(p["id"], {}))
-        base.update(p)
-        page = {"id": base["id"], "title": base.get("title", "")}
-        page.update({k: v for k, v in base.items() if k not in page})
-        merged.append(page)
-    pages = merged
-
-    # A template may bring pages behind its own. When the panel deletes the
-    # page the user sees, the ones it brought go with it; they are reachable
-    # only from it.
-    kept_ids = {p["id"] for p in pages}
-    orphaned = {
-        p["id"] for p in stored_pages
-        if isinstance(p, dict) and isinstance(p.get("template"), dict)
-        and p["template"].get("instance") not in (None, p["id"])
-        and p["template"]["instance"] not in kept_ids
-    }
-    if orphaned:
-        pages = [p for p in pages if p["id"] not in orphaned]
+    pages, stored_by_id = _merge_submitted_pages(stored_pages, pages, is_new)
     if refuse_past_limit(hass, connection, msg, len(stored_pages), len(pages)):
         return
 

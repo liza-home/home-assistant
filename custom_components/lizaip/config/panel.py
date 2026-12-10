@@ -264,57 +264,68 @@ async def async_register_frontend_panel(hass: HomeAssistant) -> None:
     _LOGGER.debug("lizaIP panel registered at asset version %s", version)
 
 
-async def async_setup_config_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Set up config-panel state tracking for one device entry."""
-    # Re-bind the shared button listener. It is integration-scoped and normally
-    # survives an entry reload (async_unload_config_entry no longer removes it),
-    # but action_controller.setup() is idempotent, so calling it here is a cheap
-    # safety net that also covers a listener lost to a partial/failed setup.
-    setup_action_dispatch(hass)
-    log = device_logger(_LOGGER, entry)
+def _group_icon_updates(
+    updates: list[dict[str, Any]],
+    store: Any,
+    device_id: str,
+) -> dict[int, list[dict[str, Any]]]:
+    """Group live icon/tooltip updates by 32-bit protocol page ID."""
+    # Resolve page IDs — they are 32-bit integers matching protocol page IDs
+    # Group updates by page for efficiency (one set_page call per page)
+    page_buttons: dict[int, list[dict[str, Any]]] = {}
+    # The same font and size the page sync drew the tooltip in; without
+    # them a live update would redraw it in the defaults.
+    tooltip_style = None
+    tooltip_theme = ""
+    for upd in updates:
+        btn_name = upd.get("button_key", "")
+        if not btn_name:
+            continue
+        pid_int = upd.get("page_id", 1)
+        if not isinstance(pid_int, int):
+            try:
+                pid_int = int(pid_int)
+            except (ValueError, TypeError):
+                continue
 
-    panel_entry = add_panel_entry(hass, entry.entry_id)
+        btn_data: dict[str, str] = {"name": btn_name}
+        icon = upd.get("icon", "")
+        if icon:
+            btn_data["img_tile"] = icon
+        tooltip = upd.get("tooltip")
+        if tooltip is not None:
+            page_color = upd.get("page_color", "")
+            if tooltip_style is None:
+                # Connected below only once device_id is known.
+                cached = store.cached_settings(device_id)
+                tooltip_style = cached["tooltip"]
+                tooltip_theme = settings_theme(cached).theme_id
+            btn_data["img_tooltip"] = resolve_tooltip_url(
+                tooltip, page_color, tooltip_style, theme=tooltip_theme,
+            )
 
-    # Runs on unload and also when a later setup step fails, which skips
-    # `async_unload_entry`. Closing twice is harmless.
-    def _release_panel_entry() -> None:
-        if get_panel_entry(hass, entry.entry_id) is panel_entry:
-            pop_panel_entry(hass, entry.entry_id)
-        panel_entry.close()
+        if len(btn_data) > 1:  # has more than just "name"
+            page_buttons.setdefault(pid_int, []).append(btn_data)
+    return page_buttons
 
-    entry.async_on_unload(_release_panel_entry)
 
-    # Resolve device_id once via the device registry for all closures
+def _resolve_entry_device_id(hass: HomeAssistant, entry_id: str) -> str | None:
+    """Resolve the lizaIP device registry ID for a config entry."""
     dev_reg = dr.async_get(hass)
-    device_id: str | None = None
-    for dev in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+    for dev in dr.async_entries_for_config_entry(dev_reg, entry_id):
         if any(ident[0] == DOMAIN for ident in dev.identifiers):
-            device_id = dev.id
-            break
+            return dev.id
+    return None
 
-    # The live icon-update callback below cannot await; read the text settings
-    # now so it finds them kept rather than falling back to the defaults.
-    store = get_store(hass)
-    if device_id is not None:
-        await store.async_get_settings(device_id)
 
-    # State listener → icon updates
-    panel_entry.replace_state_listener(await setup_state_listener(hass, entry))
-
-    async def _on_config_changed(event: Event) -> None:
-        if needs_device_sync(event.data, entry.entry_id):
-            await _device_sync_mod.sync_config_to_device(hass, entry)
-
-    async def _on_device_hello(event: Event) -> None:
-        if event.data.get("entry_id") == entry.entry_id:
-            log.debug("Device hello received, syncing config")
-            # Refresh dynamic bindings first, so the sync that follows carries
-            # current items. HA may have been down while the user reorganised
-            # their favorites, which is exactly when the stored snapshot is
-            # least trustworthy.
-            await _template_refresh.async_handle_hello(hass, entry)
-            await _device_sync_mod.sync_config_to_device(hass, entry)
-
+async def _setup_icon_push_queue(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    panel_entry: Any,
+    store: Any,
+    device_id: str | None,
+) -> None:
+    """Create the IconPushQueue and wire variable and state icon listeners."""
     async def _send_page(
         page_id: int, buttons: list[dict[str, Any]], img_title: str | None = None,
     ) -> None:
@@ -349,43 +360,7 @@ async def async_setup_config_entry(hass: HomeAssistant, entry: ConfigEntry) -> N
     # entry setup, rather than an awaited disk read.
     @callback
     def _on_icon_update(updates: list[dict[str, Any]]) -> None:
-        # Resolve page IDs — they are 32-bit integers matching protocol page IDs
-        # Group updates by page for efficiency (one set_page call per page)
-        page_buttons: dict[int, list[dict[str, Any]]] = {}
-        # The same font and size the page sync drew the tooltip in; without
-        # them a live update would redraw it in the defaults.
-        tooltip_style = None
-        tooltip_theme = ""
-        for upd in updates:
-            btn_name = upd.get("button_key", "")
-            if not btn_name:
-                continue
-            pid_int = upd.get("page_id", 1)
-            if not isinstance(pid_int, int):
-                try:
-                    pid_int = int(pid_int)
-                except (ValueError, TypeError):
-                    continue
-
-            btn_data: dict[str, str] = {"name": btn_name}
-            icon = upd.get("icon", "")
-            if icon:
-                btn_data["img_tile"] = icon
-            tooltip = upd.get("tooltip")
-            if tooltip is not None:
-                page_color = upd.get("page_color", "")
-                if tooltip_style is None:
-                    # Connected below only once device_id is known.
-                    cached = store.cached_settings(cast(str, device_id))
-                    tooltip_style = cached["tooltip"]
-                    tooltip_theme = settings_theme(cached).theme_id
-                btn_data["img_tooltip"] = resolve_tooltip_url(
-                    tooltip, page_color, tooltip_style, theme=tooltip_theme,
-                )
-
-            if len(btn_data) > 1:  # has more than just "name"
-                page_buttons.setdefault(pid_int, []).append(btn_data)
-
+        page_buttons = _group_icon_updates(updates, store, cast(str, device_id))
         # Handed to the queue rather than sent here, so a dimmer ramp cannot
         # stack four `set_page` requests deep and turn a ~111 ms acknowledgement
         # into a 1.5 s one.
@@ -397,11 +372,61 @@ async def async_setup_config_entry(hass: HomeAssistant, entry: ConfigEntry) -> N
             ),
         )
 
-    panel_entry.on_close(hass.bus.async_listen(CONFIG_CHANGED_EVENT, _on_config_changed))
     if device_id is not None:
         panel_entry.on_close(async_dispatcher_connect(
             hass, SIGNAL_ICON_UPDATE.format(device_id), _on_icon_update,
         ))
+
+
+async def async_setup_config_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Set up config-panel state tracking for one device entry."""
+    # Re-bind the shared button listener. It is integration-scoped and normally
+    # survives an entry reload (async_unload_config_entry no longer removes it),
+    # but action_controller.setup() is idempotent, so calling it here is a cheap
+    # safety net that also covers a listener lost to a partial/failed setup.
+    setup_action_dispatch(hass)
+    log = device_logger(_LOGGER, entry)
+
+    panel_entry = add_panel_entry(hass, entry.entry_id)
+
+    # Runs on unload and also when a later setup step fails, which skips
+    # `async_unload_entry`. Closing twice is harmless.
+    def _release_panel_entry() -> None:
+        if get_panel_entry(hass, entry.entry_id) is panel_entry:
+            pop_panel_entry(hass, entry.entry_id)
+        panel_entry.close()
+
+    entry.async_on_unload(_release_panel_entry)
+
+    # Resolve device_id once via the device registry for all closures
+    device_id = _resolve_entry_device_id(hass, entry.entry_id)
+
+    # The live icon-update callback below cannot await; read the text settings
+    # now so it finds them kept rather than falling back to the defaults.
+    store = get_store(hass)
+    if device_id is not None:
+        await store.async_get_settings(device_id)
+
+    # State listener → icon updates
+    panel_entry.replace_state_listener(await setup_state_listener(hass, entry))
+
+    async def _on_config_changed(event: Event) -> None:
+        if needs_device_sync(event.data, entry.entry_id):
+            await _device_sync_mod.sync_config_to_device(hass, entry)
+
+    async def _on_device_hello(event: Event) -> None:
+        if event.data.get("entry_id") == entry.entry_id:
+            log.debug("Device hello received, syncing config")
+            # Refresh dynamic bindings first, so the sync that follows carries
+            # current items. HA may have been down while the user reorganised
+            # their favorites, which is exactly when the stored snapshot is
+            # least trustworthy.
+            await _template_refresh.async_handle_hello(hass, entry)
+            await _device_sync_mod.sync_config_to_device(hass, entry)
+
+    await _setup_icon_push_queue(hass, entry, panel_entry, store, device_id)
+
+    panel_entry.on_close(hass.bus.async_listen(CONFIG_CHANGED_EVENT, _on_config_changed))
     panel_entry.on_close(hass.bus.async_listen(LIZAIP_HELLO_EVENT, _on_device_hello))
 
     # Dynamic-source refresh triggers (goto_page navigation).

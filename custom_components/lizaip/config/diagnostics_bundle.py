@@ -1143,6 +1143,9 @@ def _bundles(hass: HomeAssistant) -> dict[str, tuple[float, str, bytes, str]]:
     return lizaip_data(hass).bundles
 
 
+MAX_PARKED_BUNDLES = 16
+
+
 def async_store_bundle(
     hass: HomeAssistant, filename: str, data: bytes, entry_id: str,
 ) -> str:
@@ -1158,6 +1161,9 @@ def async_store_bundle(
     bundles = _bundles(hass)
     for token in [t for t, parked in bundles.items() if parked[0] <= now]:
         del bundles[token]
+    while len(bundles) >= MAX_PARKED_BUNDLES:
+        oldest = min(bundles, key=lambda t: bundles[t][0])
+        del bundles[oldest]
 
     token = secrets.token_urlsafe(32)
     # The remote it describes travels with it: the view has only the token to

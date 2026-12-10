@@ -222,24 +222,12 @@ def drop_own_device_target(hass: HomeAssistant, entry: ConfigEntry | None, assig
         drop_own_device_target(hass, entry, override)
 
 
-def build_assignment_entry(
-    assign_data: dict[str, Any], lib_by_id: dict[str, dict[str, Any]], button_key: str | None = None,
-    stored_entry: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Normalise one panel assignment into the store schema.
-
-    The copied key list is the schema: anything absent is erased on save.
-    ``button_key`` gates grid-only overrides; ``stored_entry`` preserves dynamic
-    bindings the panel may not round-trip.
-
-    ``stored_entry`` is intentionally not used for overrides. The nested call
-    has no binding to inherit, and omits ``button_key`` so overrides cannot carry
-    overrides of their own.
-    """
-    entry = dict(EMPTY_BUTTON)
-    if assign_data.get("action_id"):
-        entry["action_id"] = assign_data["action_id"]
-        entry["config"] = assign_data.get("config", [])
+def _apply_tooltip_fields(
+    entry: dict[str, Any],
+    assign_data: dict[str, Any],
+    lib_by_id: dict[str, dict[str, Any]],
+) -> None:
+    """Populate tooltip, edit marker, and internal target hint on *entry*."""
     # Payload title outranks the shared library name; play_media/select_source
     # actions can identify a media item better than their shared action id can.
     # Whitespace is not a tooltip, matching the panel's Tooltip trimming.
@@ -260,24 +248,10 @@ def build_assignment_entry(
     target_hint = assign_data.get(ASSIGNMENT_INTERNAL_TARGET_NAME_KEY)
     if isinstance(target_hint, str) and target_hint.strip():
         entry[ASSIGNMENT_INTERNAL_TARGET_NAME_KEY] = target_hint.strip()
-    entry["icon"] = assign_data.get("icon") or None
-    entry["icon_pinned"] = bool(assign_data.get("icon_pinned"))
-    entry["state_icons"] = assign_data.get("state_icons") or {}
-    # Omitted slider_actions means the default following slider.
-    slider_actions = _sanitize_slider_actions(assign_data.get("slider_actions"))
-    if slider_actions:
-        entry["slider_actions"] = slider_actions
-    # Binding is resolved before slider fields; bound-empty slots may store an
-    # empty slider subject so refresh can retarget it later. Explicit null
-    # unbinds, while absence means "the panel did not know this key; inherit
-    # from disk".
-    if ASSIGNMENT_DYNAMIC_KEY in assign_data:
-        binding = assign_data.get(ASSIGNMENT_DYNAMIC_KEY)
-    else:
-        binding = (stored_entry or {}).get(ASSIGNMENT_DYNAMIC_KEY)
-        if _claims_the_button(entry, stored_entry, binding):
-            # User-picked actions detach; cosmetic edits keep the binding.
-            binding = None
+
+
+def _apply_slider_fields(entry: dict[str, Any], assign_data: dict[str, Any]) -> None:
+    """Populate validated slider factor, appearance, and hidden-icon flag on *entry*."""
     # Store only in-range numeric slider_factor. Bounds are enforced, not
     # clamped, because an out-of-range hand edit should fall back to the page
     # factor rather than being rewritten; bool is an int in Python.
@@ -298,6 +272,46 @@ def build_assignment_entry(
     # image as a sentinel would make an untouched slider look configured.
     if assign_data.get(SLIDER_ICON_HIDDEN_KEY):
         entry[SLIDER_ICON_HIDDEN_KEY] = True
+
+
+def build_assignment_entry(
+    assign_data: dict[str, Any], lib_by_id: dict[str, dict[str, Any]], button_key: str | None = None,
+    stored_entry: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Normalise one panel assignment into the store schema.
+
+    The copied key list is the schema: anything absent is erased on save.
+    ``button_key`` gates grid-only overrides; ``stored_entry`` preserves dynamic
+    bindings the panel may not round-trip.
+
+    ``stored_entry`` is intentionally not used for overrides. The nested call
+    has no binding to inherit, and omits ``button_key`` so overrides cannot carry
+    overrides of their own.
+    """
+    entry = dict(EMPTY_BUTTON)
+    if assign_data.get("action_id"):
+        entry["action_id"] = assign_data["action_id"]
+        entry["config"] = assign_data.get("config", [])
+    _apply_tooltip_fields(entry, assign_data, lib_by_id)
+    entry["icon"] = assign_data.get("icon") or None
+    entry["icon_pinned"] = bool(assign_data.get("icon_pinned"))
+    entry["state_icons"] = assign_data.get("state_icons") or {}
+    # Omitted slider_actions means the default following slider.
+    slider_actions = _sanitize_slider_actions(assign_data.get("slider_actions"))
+    if slider_actions:
+        entry["slider_actions"] = slider_actions
+    # Binding is resolved before slider fields; bound-empty slots may store an
+    # empty slider subject so refresh can retarget it later. Explicit null
+    # unbinds, while absence means "the panel did not know this key; inherit
+    # from disk".
+    if ASSIGNMENT_DYNAMIC_KEY in assign_data:
+        binding = assign_data.get(ASSIGNMENT_DYNAMIC_KEY)
+    else:
+        binding = (stored_entry or {}).get(ASSIGNMENT_DYNAMIC_KEY)
+        if _claims_the_button(entry, stored_entry, binding):
+            # User-picked actions detach; cosmetic edits keep the binding.
+            binding = None
+    _apply_slider_fields(entry, assign_data)
     if binding:
         entry[ASSIGNMENT_DYNAMIC_KEY] = binding
     # Absence of before/after lets the executor infer wake behavior; writing a

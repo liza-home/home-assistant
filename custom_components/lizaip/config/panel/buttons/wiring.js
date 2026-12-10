@@ -241,6 +241,35 @@ export const ButtonsWiringMixin = {
       this._scheduleAutoSave();
     });
 
+    this._wireTooltipInput(selBtn);
+
+    // --- Slider config UI event handlers ---
+    // Gated on the same predicate that renders the card, so the two cannot
+    // drift. It was gated on the presence of the Behavior chip row, which was
+    // load-bearing by accident: removing that row would have silently unwired
+    // every handler below it — entity picker, control select, sensitivity, icon
+    // and label — leaving a card that renders correctly and responds to nothing.
+    if (isSliderBtn(selBtn.key)) {
+      this._wireSliderConfigPanel(selBtn);
+    }
+
+    this._wireButtonEntitySections(bp, selBtn);
+
+    // "Page default": drop the context but keep the same button selected, so
+    // the card switches from the override to the default in place. Today's
+    // behaviour stays reachable without deselecting the grid button, which is
+    // the other half of the accidental-override mitigation.
+    this.shadowRoot.querySelector(".ctx-page-default")?.addEventListener("click", () => {
+      this._flushAutoSave();
+      this._contextKey = null;
+      const assign = this._editAssign(selBtn.key);
+      this._sequence = this._cycleSequence(assign, selBtn.key);
+      this._editorEl = null;
+      this._render();
+    });
+  },
+
+  _wireTooltipInput(selBtn) {
     // Tooltip input -- the same field as the Image above it, committed the
     // same way: on Enter or on leaving the field, never per keystroke, so a
     // half-typed name is not drawn on the remote. Escape puts it back.
@@ -305,350 +334,328 @@ export const ButtonsWiringMixin = {
       this._scheduleAutoSave();
       this._render();
     });
+  },
 
-    // --- Slider config UI event handlers ---
-    // Gated on the same predicate that renders the card, so the two cannot
-    // drift. It was gated on the presence of the Behavior chip row, which was
-    // load-bearing by accident: removing that row would have silently unwired
-    // every handler below it — entity picker, control select, sensitivity, icon
-    // and label — leaving a card that renders correctly and responds to nothing.
-    if (isSliderBtn(selBtn.key)) {
-      // Which record this card's fields belong to. The card renders one body, so
-      // the wiring branches once, here, instead of every handler asking.
-      //
-      // The page slot deliberately, not the edit slot: the slider subject,
-      // The control name and `slider_factor` belong to the grid button
-      // itself, not overrides, so routing them through `_editAssign` would bury
-      // them in `overrides` where nothing reads them.
-      const ctxKey = this._sliderCtxKey(selBtn.key);
-      const ctxAssign = () => ctxKey
-        ? (this._assignments[ctxKey] || (this._assignments[ctxKey] = {}))
-        : null;
+  _wireSliderConfigPanel(selBtn) {
+    // Which record this card's fields belong to. The card renders one body, so
+    // the wiring branches once, here, instead of every handler asking.
+    //
+    // The page slot deliberately, not the edit slot: the slider subject,
+    // The control name and `slider_factor` belong to the grid button
+    // itself, not overrides, so routing them through `_editAssign` would bury
+    // them in `overrides` where nothing reads them.
+    const ctxKey = this._sliderCtxKey(selBtn.key);
+    const ctxAssign = () => ctxKey
+      ? (this._assignments[ctxKey] || (this._assignments[ctxKey] = {}))
+      : null;
 
-      // Creates the mechanics blob on the first real edit, and stamps the mode
-      // that the Behavior row used to stamp. Without it a fresh slider would be
-      // written with fields but no `mode`, and every gate that requires one
-      // (isConfigured, _isButtonAssigned, store._is_empty_button, the WS
-      // _sanitize_slider_actions) would drop it on save — the card would accept
-      // an entity and lose it. `factor` is defaulted here for the same reason:
-      // the Sensitivity field renders 1.0 whether or not it is stored, so
-      // leaving it unset would show a value the config does not contain.
-      const ensureSliderActions = () => {
-        const assign = this._editAssignEnsure(selBtn.key);
-        if (!assign.slider_actions) assign.slider_actions = {};
-        const sa = assign.slider_actions;
-        if (sa.mode !== "proportional") sa.mode = "proportional";
-        return sa;
-      };
+    // Creates the mechanics blob on the first real edit, and stamps the mode
+    // that the Behavior row used to stamp. Without it a fresh slider would be
+    // written with fields but no `mode`, and every gate that requires one
+    // (isConfigured, _isButtonAssigned, store._is_empty_button, the WS
+    // _sanitize_slider_actions) would drop it on save — the card would accept
+    // an entity and lose it. `factor` is defaulted here for the same reason:
+    // the Sensitivity field renders 1.0 whether or not it is stored, so
+    // leaving it unset would show a value the config does not contain.
+    const ensureSliderActions = () => {
+      const assign = this._editAssignEnsure(selBtn.key);
+      if (!assign.slider_actions) assign.slider_actions = {};
+      const sa = assign.slider_actions;
+      if (sa.mode !== "proportional") sa.mode = "proportional";
+      return sa;
+    };
 
-      // A last-touched slider resolves its mechanics from the touched device at
-      // gesture time, so the stored ones are not merely unused — leaving them
-      // would let the backend read a stale target_entity and pin the slider to
-      // it forever. The save path drops them too; dropping them here as well
-      // keeps the in-memory config honest about what runs.
-      const stripSliderMechanics = (sa) => {
-        delete sa.target_entity;
-        delete sa.attribute;
-        delete sa.service;
-        delete sa.data_key;
-        delete sa.min;
-        delete sa.max;
-      };
+    // A last-touched slider resolves its mechanics from the touched device at
+    // gesture time, so the stored ones are not merely unused — leaving them
+    // would let the backend read a stale target_entity and pin the slider to
+    // it forever. The save path drops them too; dropping them here as well
+    // keeps the in-memory config honest about what runs.
+    const stripSliderMechanics = (sa) => {
+      delete sa.target_entity;
+      delete sa.attribute;
+      delete sa.service;
+      delete sa.data_key;
+      delete sa.min;
+      delete sa.max;
+    };
 
-      // The one writer for the Entity field, so the target and the field can
-      // never disagree about whether a default exists.
-      //
-      // Every path through it writes a *whole* control set or none at all: the
-      // old mechanics are stripped first and the new ones derived together from
-      // the entity's live state. Updating them in place would let a lamp's
-      // 0-255 range survive onto a speaker — the bug `_resolve_selection_config`
-      // is written to make unreachable, which the panel must not reintroduce by
-      // handing storage a half-written blob in the first place.
-      const setSliderDefault = (sa, entityId) => {
-        const id = (entityId || "").trim();
-        const st = id ? this._hass?.states?.[id] : null;
-        const available = id ? controlsForEntity(this._sliderControls, id, st) : [];
-        // Keep the control the slider already expressed if the new entity still
-        // supports it: a hand-picked colour temperature must not snap back to
-        // brightness just because the lamp changed. Read before the strip.
-        const previous = matchControl(this._sliderControls, sa);
-        const control = previous && available.includes(previous) ? previous : available[0];
+    // The one writer for the Entity field, so the target and the field can
+    // never disagree about whether a default exists.
+    //
+    // Every path through it writes a *whole* control set or none at all: the
+    // old mechanics are stripped first and the new ones derived together from
+    // the entity's live state. Updating them in place would let a lamp's
+    // 0-255 range survive onto a speaker — the bug `_resolve_selection_config`
+    // is written to make unreachable, which the panel must not reintroduce by
+    // handing storage a half-written blob in the first place.
+    const setSliderDefault = (sa, entityId) => {
+      const id = (entityId || "").trim();
+      const st = id ? this._hass?.states?.[id] : null;
+      const available = id ? controlsForEntity(this._sliderControls, id, st) : [];
+      // Keep the control the slider already expressed if the new entity still
+      // supports it: a hand-picked colour temperature must not snap back to
+      // brightness just because the lamp changed. Read before the strip.
+      const previous = matchControl(this._sliderControls, sa);
+      const control = previous && available.includes(previous) ? previous : available[0];
 
-        // An explicit pin is hand-written and unspellable here, so re-picking
-        // its entity must not quietly convert it to a following slider — that
-        // would make the escape hatch destroyable by the one edit its own card
-        // still offers.
-        const pinned = sa.target === SLIDER_TARGET_ENTITY;
+      // An explicit pin is hand-written and unspellable here, so re-picking
+      // its entity must not quietly convert it to a following slider — that
+      // would make the escape hatch destroyable by the one edit its own card
+      // still offers.
+      const pinned = sa.target === SLIDER_TARGET_ENTITY;
 
-        stripSliderMechanics(sa);
-        if (!control) {
-          // Empty field, or an entity with nothing a slider can drive. Either
-          // way there is no default — and no half of one.
-          if (pinned) sa.target = SLIDER_TARGET_ENTITY;
-          else delete sa.target;
-          return;
-        }
-        sa.target_entity = id;
-        applyControl(sa, control, st);
-        // Following is the absence of `target`; only a pin is ever stored.
-        if (!pinned) delete sa.target;
-      };
-
-
-      // One entity field, one writer. It had a second: the pinned card wrote
-      // `target_entity` directly and re-derived the mechanics *only when the
-      // domain changed*, on the theory that within a domain the user's choices
-      // should survive. That is a field-by-field author — it leaves the old
-      // range in place beside a new entity — and it is the whole-set bug
-      // waiting for a lamp and a lamp of a different range. `setSliderDefault`
-      // derives the set together or writes none of it, which makes the
-      // preserve-the-user's-control intent explicit instead of accidental.
-      // Choosing a device is what opts a grid button in, so one writer owns the
-      // whole slider block -- subject and control together. Named, because the
-      // "use <device>" shortcut in the hint writes exactly the same thing and
-      // the two must not drift.
-      const applyCtxEntity = (raw) => {
-        const assign = ctxAssign();
-        if (!assign) return;
-        const chosen = typeof raw === "string" ? raw.trim() : "";
-        // The whole axis, in one writer. Naming a device opts the button in;
-        // clearing the field opts it out.
-        // A control is a capability of the entity, so it cannot outlive a
-        // change of device -- kept, it would ask a speaker for colour
-        // temperature. Dropping the subject drops the block entire, so the
-        // control goes with it either way.
-        setSliderSubject(assign, chosen || null);
-        setSliderControl(assign, "");
-        this._scheduleAutoSave();
-        this._render();
-      };
-
-      const entityContainer = this.shadowRoot.querySelector(".slider-entity-picker-container");
-      if (entityContainer) {
-        if (ctxKey) {
-          // What the user chose, and nothing else. Falling back to the device
-          // derived from the button's own action filled the field on a page
-          // nobody had configured -- opening the card looked like reading back a
-          // setting that had never been made. The derived device is offered as a
-          // link in the hint instead: one click, but it has to be asked for.
-          const cur = sliderSubjectEntity(ctxAssign()) || "";
-          this._mountEntityPicker(entityContainer, cur, applyCtxEntity);
-        } else {
-          const sa0 = this._editAssign(selBtn.key)?.slider_actions || {};
-          this._mountEntityPicker(entityContainer, sa0.target_entity || "", (next) => {
-            setSliderDefault(ensureSliderActions(), next);
-            this._scheduleAutoSave();
-            this._render();
-          });
-        }
+      stripSliderMechanics(sa);
+      if (!control) {
+        // Empty field, or an entity with nothing a slider can drive. Either
+        // way there is no default — and no half of one.
+        if (pinned) sa.target = SLIDER_TARGET_ENTITY;
+        else delete sa.target;
+        return;
       }
+      sa.target_entity = id;
+      applyControl(sa, control, st);
+      // Following is the absence of `target`; only a pin is ever stored.
+      if (!pinned) delete sa.target;
+    };
 
-      // The suggestion fills the field in rather than being a second way to say
-      // the same thing, so it goes through the picker's writer. A handler of its
-      // own here is how the two would come to disagree about what "chosen"
-      // writes.
-      const sliderCtxUseDefault = this.shadowRoot.querySelector(".slider-ctx-use-default");
-      if (sliderCtxUseDefault) {
-        sliderCtxUseDefault.addEventListener("click", () => {
-          applyCtxEntity(sliderCtxUseDefault.dataset.entity || "");
-        });
-      }
 
-      // Picking a control writes all five mechanics at once, the way HA's
-      // `light-brightness` feature does internally.
-      const applyControlById = (id) => {
-        const c = (this._sliderControls || []).find(x => x.id === id);
-        // The only non-control option is the disabled placeholder, which
-        // cannot be selected — so there is no other branch to handle.
-        if (!c) return;
-        const sa = ensureSliderActions();
-        applyControl(sa, c, this._hass?.states?.[sa.target_entity]);
-        this._scheduleAutoSave();
-        this._render();
-      };
-      const sliderControlSelect = this.shadowRoot.querySelector(".slider-control-select");
-      if (sliderControlSelect) {
-        this._wireHaSelect(sliderControlSelect, () => {
-          if (!ctxKey) return applyControlById(sliderControlSelect.value);
-          // A control *id* on the grid button, never mechanics — there is
-          // nothing here that could be written down by halves, which is what
-          // keeps the whole-set rule out of this field entirely. The first
-          // option is the derived choice, so choosing it DELETES the key rather
-          // than storing the id it happens to show; read off the select's own
-          // first option, so the rule cannot disagree with what is on screen.
-          const assign = ctxAssign();
-          if (!assign) return;
-          const id = sliderControlSelect.value;
-          const derivedId = sliderControlSelect.options[0]?.value;
-          setSliderControl(assign, id && id !== derivedId ? id : "");
-          this._scheduleAutoSave();
-          this._render();
-        });
-      }
+    // One entity field, one writer. It had a second: the pinned card wrote
+    // `target_entity` directly and re-derived the mechanics *only when the
+    // domain changed*, on the theory that within a domain the user's choices
+    // should survive. That is a field-by-field author — it leaves the old
+    // range in place beside a new entity — and it is the whole-set bug
+    // waiting for a lamp and a lamp of a different range. `setSliderDefault`
+    // derives the set together or writes none of it, which makes the
+    // preserve-the-user's-control intent explicit instead of accidental.
+    // Choosing a device is what opts a grid button in, so one writer owns the
+    // whole slider block -- subject and control together. Named, because the
+    // "use <device>" shortcut in the hint writes exactly the same thing and
+    // the two must not drift.
+    const applyCtxEntity = (raw) => {
+      const assign = ctxAssign();
+      if (!assign) return;
+      const chosen = typeof raw === "string" ? raw.trim() : "";
+      // The whole axis, in one writer. Naming a device opts the button in;
+      // clearing the field opts it out.
+      // A control is a capability of the entity, so it cannot outlive a
+      // change of device -- kept, it would ask a speaker for colour
+      // temperature. Dropping the subject drops the block entire, so the
+      // control goes with it either way.
+      setSliderSubject(assign, chosen || null);
+      setSliderControl(assign, "");
+      this._scheduleAutoSave();
+      this._render();
+    };
 
-      // The way back from a hand-edit. Without it, one typo in Service made
-      // matchControl fail permanently: Control fell to the disabled placeholder
-      // and the only recovery was retyping the preset's five values from
-      // memory. Same code path as picking the control, so they cannot drift.
-      const sliderResetControl = this.shadowRoot.querySelector(".slider-reset-control");
-      if (sliderResetControl) {
-        sliderResetControl.addEventListener("click", () => applyControlById(sliderResetControl.dataset.control));
-      }
-
-      // The Advanced mechanics fields all do the same thing: read the input,
-      // write one key, save. Table-driven so they cannot drift apart — as six
-      // hand-written copies they already had, on whether they re-render.
-      //
-      // `render` is deliberately not uniform. attribute/service/data_key feed
-      // matchControl, so editing one changes the Control field above them;
-      // min/max feed the hint and the range warning. Sensitivity affects
-      // nothing currently on screen, so re-rendering would only fight the
-      // caret for no visible gain.
-      // Every parse falls back to the *current stored value*, so no field can be
-      // emptied into a hole. That is not merely tidy. Clearing Min/Max would
-      // otherwise rewrite a 0-255 brightness range to the media_player-shaped
-      // 0-1 and collapse the drag — and clearing Service was worse: the key was
-      // dropped on save (the sanitiser omits empty strings on purpose, so that
-      // `data_key` can default to `attribute`), and the executor's own fallback
-      // is a hard-coded `media_player.volume_set`, which it then fired at a
-      // lamp with `brightness: 255`. Clearing Attribute killed the slider
-      // outright, silently.
-      //
-      // These are the mechanics the whole-set rule governs: they only mean
-      // anything together, and the fallback branch of `_resolve_selection_config`
-      // hands this blob back verbatim as a *complete* control. A field that can
-      // be blanked is a way to author the partial that rule exists to prevent,
-      // so the way to clear one is to pick a different Control, which rewrites
-      // them as a set.
-      const SLIDER_FIELDS = [
-        [".slider-attribute-input", "attribute", (v, cur) => v.trim() || cur, true],
-        [".slider-service-input",   "service",   (v, cur) => v.trim() || cur, true],
-        [".slider-datakey-input",   "data_key",  (v, cur) => v.trim() || cur, true],
-        [".slider-factor-input",    "factor",    (v, cur) => num(v, NaN) / 100, false],
-        [".slider-min-input",       "min",       (v, cur) => num(v, num(cur, 0)),   true],
-        [".slider-max-input",       "max",       (v, cur) => num(v, num(cur, 1)),   true],
-      ];
-      SLIDER_FIELDS.forEach(([sel, key, parse, render]) => {
-        const el = this.shadowRoot.querySelector(sel);
-        if (!el) return;
-        // Attribute is a select over the entity's live attributes when there
-        // is one to read; a select reports a pick, a field a change.
-        const listen = (fn) => (el.localName === "ha-select"
-          ? this._wireHaSelect(el, fn)
-          : el.addEventListener("change", fn));
-        listen(() => {
-          // Sensitivity is the one field of this set that can belong to a
-          // selected button: the executor carries `factor` across a retarget
-          // untouched, so a per-button value is something it can act on. The
-          // rest are re-derived from the live entity on every gesture, which is
-          // why they are not on the card at all under a selection.
-          if (ctxKey && key === "factor") {
-            const assign = ctxAssign();
-            if (!assign) return;
-            // `Number`, as the page's own branch below reads it: `parseFloat`
-            // took "1.5abc" for 1.5 and saved a number nobody typed.
-            const raw = String(el.value ?? "").trim();
-            const next = raw ? Number(raw) / 100 : NaN;
-            // Not clamped -- that would save a number nobody typed -- but no
-            // longer silent either: the value used to be re-rendered away.
-            if (badNumber(el) || !Number.isFinite(next)) {
-              this._setFieldError(el, this._t("invalid_number"));
-              return;
-            }
-            if (next < FACTOR_MIN || next > FACTOR_MAX) {
-              this._setFieldError(el, this._t("invalid_range", { min: FACTOR_MIN * 100, max: FACTOR_MAX * 100 }));
-              return;
-            }
-            this._clearFieldError(el);
-            // Written only when it differs from the page's. The field is
-            // pre-filled with the inherited value, so "no change" is by far the
-            // commonest way to leave it, and tabbing through must not
-            // manufacture an override.
-            if (Math.abs(next - Number(el.dataset.pageFactor)) < 1e-9) delete assign.slider_factor;
-            else assign.slider_factor = next;
-            this._scheduleAutoSave();
-            this._render();
-            return;
-          }
-          const sa = ensureSliderActions();
-          // A browser blanks `.value` when a number field holds text it cannot
-          // parse, so the rejected text has to be detected through validity.
-          if (badNumber(el)) {
-            this._setFieldError(el, this._t("invalid_number"));
-            return;
-          }
-          // ha-slider reports a number, the text fields a string.
-          const raw = String(el.value ?? "").trim();
-          if (key === "factor" && raw) {
-            const n = Number(raw) / 100;
-            if (n < FACTOR_MIN || n > FACTOR_MAX) {
-              this._setFieldError(el, this._t("invalid_range", { min: FACTOR_MIN * 100, max: FACTOR_MAX * 100 }));
-              return;
-            }
-          }
-          // An inverted range is the one error here that needs both fields to
-          // spot, and it is silently destructive: a slider whose maximum sits
-          // below its minimum has no usable travel at all.
-          if (key === "min" || key === "max") {
-            const minEl = this.shadowRoot.querySelector(".slider-min-input");
-            const maxEl = this.shadowRoot.querySelector(".slider-max-input");
-            // Judged as a pair, so unparsable text in a sibling is dangerous:
-            // the browser blanks `.value`, `num(...)` substitutes the stored
-            // number, and the clears below then withdraw an error whose text
-            // is still wrong. 3.3.1 wants it reported until it is fixed.
-            const stillBad = badNumber(minEl) ? minEl : badNumber(maxEl) ? maxEl : null;
-            if (stillBad) {
-              this._setFieldError(stillBad, this._t("invalid_number"));
-              return;
-            }
-            const lo = num(minEl?.value, num(sa.min, 0));
-            const hi = num(maxEl?.value, num(sa.max, 1));
-            if (Number.isFinite(lo) && Number.isFinite(hi) && hi <= lo) {
-              this._setFieldError(el, this._t("invalid_min_max"));
-              return;
-            }
-            this._clearFieldError(minEl);
-            this._clearFieldError(maxEl);
-          }
-          this._clearFieldError(el);
-          sa[key] = parse(el.value, sa[key]);
-          this._scheduleAutoSave();
-          if (render) this._render();
-        });
-      });
-
-      this.shadowRoot.querySelector(".slider-factor-input")?.addEventListener("input", (ev) => {
-        const out = this.shadowRoot.querySelector(".slider-factor-output");
-        if (out) out.textContent = `${ev.target.value} %`;
-      });
-
-      const sliderFactorReset = this.shadowRoot.querySelector(".slider-factor-reset");
-      if (sliderFactorReset) {
-        sliderFactorReset.addEventListener("click", () => {
-          const assign = ctxAssign();
-          if (!assign) return;
-          delete assign.slider_factor;
+    const entityContainer = this.shadowRoot.querySelector(".slider-entity-picker-container");
+    if (entityContainer) {
+      if (ctxKey) {
+        // What the user chose, and nothing else. Falling back to the device
+        // derived from the button's own action filled the field on a page
+        // nobody had configured -- opening the card looked like reading back a
+        // setting that had never been made. The derived device is offered as a
+        // link in the hint instead: one click, but it has to be asked for.
+        const cur = sliderSubjectEntity(ctxAssign()) || "";
+        this._mountEntityPicker(entityContainer, cur, applyCtxEntity);
+      } else {
+        const sa0 = this._editAssign(selBtn.key)?.slider_actions || {};
+        this._mountEntityPicker(entityContainer, sa0.target_entity || "", (next) => {
+          setSliderDefault(ensureSliderActions(), next);
           this._scheduleAutoSave();
           this._render();
         });
       }
     }
 
+    // The suggestion fills the field in rather than being a second way to say
+    // the same thing, so it goes through the picker's writer. A handler of its
+    // own here is how the two would come to disagree about what "chosen"
+    // writes.
+    const sliderCtxUseDefault = this.shadowRoot.querySelector(".slider-ctx-use-default");
+    if (sliderCtxUseDefault) {
+      sliderCtxUseDefault.addEventListener("click", () => {
+        applyCtxEntity(sliderCtxUseDefault.dataset.entity || "");
+      });
+    }
 
-    this._wireButtonEntitySections(bp, selBtn);
-
-    // "Page default": drop the context but keep the same button selected, so
-    // the card switches from the override to the default in place. Today's
-    // behaviour stays reachable without deselecting the grid button, which is
-    // the other half of the accidental-override mitigation.
-    this.shadowRoot.querySelector(".ctx-page-default")?.addEventListener("click", () => {
-      this._flushAutoSave();
-      this._contextKey = null;
-      const assign = this._editAssign(selBtn.key);
-      this._sequence = this._cycleSequence(assign, selBtn.key);
-      this._editorEl = null;
+    // Picking a control writes all five mechanics at once, the way HA's
+    // `light-brightness` feature does internally.
+    const applyControlById = (id) => {
+      const c = (this._sliderControls || []).find(x => x.id === id);
+      // The only non-control option is the disabled placeholder, which
+      // cannot be selected — so there is no other branch to handle.
+      if (!c) return;
+      const sa = ensureSliderActions();
+      applyControl(sa, c, this._hass?.states?.[sa.target_entity]);
+      this._scheduleAutoSave();
       this._render();
+    };
+    const sliderControlSelect = this.shadowRoot.querySelector(".slider-control-select");
+    if (sliderControlSelect) {
+      this._wireHaSelect(sliderControlSelect, () => {
+        if (!ctxKey) return applyControlById(sliderControlSelect.value);
+        // A control *id* on the grid button, never mechanics — there is
+        // nothing here that could be written down by halves, which is what
+        // keeps the whole-set rule out of this field entirely. The first
+        // option is the derived choice, so choosing it DELETES the key rather
+        // than storing the id it happens to show; read off the select's own
+        // first option, so the rule cannot disagree with what is on screen.
+        const assign = ctxAssign();
+        if (!assign) return;
+        const id = sliderControlSelect.value;
+        const derivedId = sliderControlSelect.options[0]?.value;
+        setSliderControl(assign, id && id !== derivedId ? id : "");
+        this._scheduleAutoSave();
+        this._render();
+      });
+    }
+
+    // The way back from a hand-edit. Without it, one typo in Service made
+    // matchControl fail permanently: Control fell to the disabled placeholder
+    // and the only recovery was retyping the preset's five values from
+    // memory. Same code path as picking the control, so they cannot drift.
+    const sliderResetControl = this.shadowRoot.querySelector(".slider-reset-control");
+    if (sliderResetControl) {
+      sliderResetControl.addEventListener("click", () => applyControlById(sliderResetControl.dataset.control));
+    }
+
+    // The Advanced mechanics fields all do the same thing: read the input,
+    // write one key, save. Table-driven so they cannot drift apart — as six
+    // hand-written copies they already had, on whether they re-render.
+    //
+    // `render` is deliberately not uniform. attribute/service/data_key feed
+    // matchControl, so editing one changes the Control field above them;
+    // min/max feed the hint and the range warning. Sensitivity affects
+    // nothing currently on screen, so re-rendering would only fight the
+    // caret for no visible gain.
+    // Every parse falls back to the *current stored value*, so no field can be
+    // emptied into a hole. That is not merely tidy. Clearing Min/Max would
+    // otherwise rewrite a 0-255 brightness range to the media_player-shaped
+    // 0-1 and collapse the drag — and clearing Service was worse: the key was
+    // dropped on save (the sanitiser omits empty strings on purpose, so that
+    // `data_key` can default to `attribute`), and the executor's own fallback
+    // is a hard-coded `media_player.volume_set`, which it then fired at a
+    // lamp with `brightness: 255`. Clearing Attribute killed the slider
+    // outright, silently.
+    //
+    // These are the mechanics the whole-set rule governs: they only mean
+    // anything together, and the fallback branch of `_resolve_selection_config`
+    // hands this blob back verbatim as a *complete* control. A field that can
+    // be blanked is a way to author the partial that rule exists to prevent,
+    // so the way to clear one is to pick a different Control, which rewrites
+    // them as a set.
+    const SLIDER_FIELDS = [
+      [".slider-attribute-input", "attribute", (v, cur) => v.trim() || cur, true],
+      [".slider-service-input",   "service",   (v, cur) => v.trim() || cur, true],
+      [".slider-datakey-input",   "data_key",  (v, cur) => v.trim() || cur, true],
+      [".slider-factor-input",    "factor",    (v, cur) => num(v, NaN) / 100, false],
+      [".slider-min-input",       "min",       (v, cur) => num(v, num(cur, 0)),   true],
+      [".slider-max-input",       "max",       (v, cur) => num(v, num(cur, 1)),   true],
+    ];
+    SLIDER_FIELDS.forEach(([sel, key, parse, render]) => {
+      const el = this.shadowRoot.querySelector(sel);
+      if (!el) return;
+      // Attribute is a select over the entity's live attributes when there
+      // is one to read; a select reports a pick, a field a change.
+      const listen = (fn) => (el.localName === "ha-select"
+        ? this._wireHaSelect(el, fn)
+        : el.addEventListener("change", fn));
+      listen(() => {
+        // Sensitivity is the one field of this set that can belong to a
+        // selected button: the executor carries `factor` across a retarget
+        // untouched, so a per-button value is something it can act on. The
+        // rest are re-derived from the live entity on every gesture, which is
+        // why they are not on the card at all under a selection.
+        if (ctxKey && key === "factor") {
+          const assign = ctxAssign();
+          if (!assign) return;
+          // `Number`, as the page's own branch below reads it: `parseFloat`
+          // took "1.5abc" for 1.5 and saved a number nobody typed.
+          const raw = String(el.value ?? "").trim();
+          const next = raw ? Number(raw) / 100 : NaN;
+          // Not clamped -- that would save a number nobody typed -- but no
+          // longer silent either: the value used to be re-rendered away.
+          if (badNumber(el) || !Number.isFinite(next)) {
+            this._setFieldError(el, this._t("invalid_number"));
+            return;
+          }
+          if (next < FACTOR_MIN || next > FACTOR_MAX) {
+            this._setFieldError(el, this._t("invalid_range", { min: FACTOR_MIN * 100, max: FACTOR_MAX * 100 }));
+            return;
+          }
+          this._clearFieldError(el);
+          // Written only when it differs from the page's. The field is
+          // pre-filled with the inherited value, so "no change" is by far the
+          // commonest way to leave it, and tabbing through must not
+          // manufacture an override.
+          if (Math.abs(next - Number(el.dataset.pageFactor)) < 1e-9) delete assign.slider_factor;
+          else assign.slider_factor = next;
+          this._scheduleAutoSave();
+          this._render();
+          return;
+        }
+        const sa = ensureSliderActions();
+        // A browser blanks `.value` when a number field holds text it cannot
+        // parse, so the rejected text has to be detected through validity.
+        if (badNumber(el)) {
+          this._setFieldError(el, this._t("invalid_number"));
+          return;
+        }
+        // ha-slider reports a number, the text fields a string.
+        const raw = String(el.value ?? "").trim();
+        if (key === "factor" && raw) {
+          const n = Number(raw) / 100;
+          if (n < FACTOR_MIN || n > FACTOR_MAX) {
+            this._setFieldError(el, this._t("invalid_range", { min: FACTOR_MIN * 100, max: FACTOR_MAX * 100 }));
+            return;
+          }
+        }
+        // An inverted range is the one error here that needs both fields to
+        // spot, and it is silently destructive: a slider whose maximum sits
+        // below its minimum has no usable travel at all.
+        if (key === "min" || key === "max") {
+          const minEl = this.shadowRoot.querySelector(".slider-min-input");
+          const maxEl = this.shadowRoot.querySelector(".slider-max-input");
+          // Judged as a pair, so unparsable text in a sibling is dangerous:
+          // the browser blanks `.value`, `num(...)` substitutes the stored
+          // number, and the clears below then withdraw an error whose text
+          // is still wrong. 3.3.1 wants it reported until it is fixed.
+          const stillBad = badNumber(minEl) ? minEl : badNumber(maxEl) ? maxEl : null;
+          if (stillBad) {
+            this._setFieldError(stillBad, this._t("invalid_number"));
+            return;
+          }
+          const lo = num(minEl?.value, num(sa.min, 0));
+          const hi = num(maxEl?.value, num(sa.max, 1));
+          if (Number.isFinite(lo) && Number.isFinite(hi) && hi <= lo) {
+            this._setFieldError(el, this._t("invalid_min_max"));
+            return;
+          }
+          this._clearFieldError(minEl);
+          this._clearFieldError(maxEl);
+        }
+        this._clearFieldError(el);
+        sa[key] = parse(el.value, sa[key]);
+        this._scheduleAutoSave();
+        if (render) this._render();
+      });
     });
+
+    this.shadowRoot.querySelector(".slider-factor-input")?.addEventListener("input", (ev) => {
+      const out = this.shadowRoot.querySelector(".slider-factor-output");
+      if (out) out.textContent = `${ev.target.value} %`;
+    });
+
+    const sliderFactorReset = this.shadowRoot.querySelector(".slider-factor-reset");
+    if (sliderFactorReset) {
+      sliderFactorReset.addEventListener("click", () => {
+        const assign = ctxAssign();
+        if (!assign) return;
+        delete assign.slider_factor;
+        this._scheduleAutoSave();
+        this._render();
+      });
+    }
   },
 
   // A mixin method, not a closure. It was a `const` inside

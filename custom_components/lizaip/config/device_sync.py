@@ -332,60 +332,53 @@ async def _sync_locked(
         return await _sync_config_to_device(hass, entry, conn, progress)
 
 
-async def _sync_config_to_device(
-    hass: HomeAssistant, entry: ConfigEntry, conn: Any,
-    progress: Callable[[int, int], None] | None = None,
-) -> bool:
-    """Sync pages to *conn*, which `sync_config_to_device` holds the lock for.
-
-    Uses the protocol commands: get_pages, clear_all/add_page/set_page/set_main_pages.
-    """
-    log = device_logger(_LOGGER, entry)
-    device_id = entry_device_id(entry)
-    if not device_id:
-        log.debug("No device_id for this entry")
-        return False
-    effective = await async_effective_pages(hass, entry)
-    pages = effective.pages
-    if effective.placeholder:
-        log.debug("The remote has no pages of its own; sending the placeholders")
-
+async def _read_device_state(
+    entry: ConfigEntry, conn: Any, page_count: int, log: Any,
+) -> tuple[dict[int, int | None], list[int]] | None:
+    """Return `(device_hash_map, device_main_pages)` from cache or device."""
     # Use cached device state if available; otherwise query the device (first sync after connect)
-    if conn.page_cache.pages is None:
-        listing_timeout = _listing_timeout(len(pages))
-        try:
-            device_pages = await conn.get_pages(timeout=listing_timeout)
-        except Exception as err:
-            # Not "the device is empty". That assumption is what made a slow
-            # listing catastrophic: every page read as missing, so the sync
-            # rewrote all of them -- the most expensive thing it can do, aimed
-            # at a device that had just shown it was struggling to answer.
-            # Without the hashes there is nothing to sync against, so the pass
-            # is abandoned and the cache left unset, which makes the next sync
-            # read them again.
-            log.error(
-                "Failed to get_pages from device: %s — skipping this sync rather "
-                "than rewriting all %d page(s) blind", err, len(pages),
-            )
-            _note_sync_failure(entry, conn, err)
-            return False
-        device_hash_map: dict[int, int] = {p["page_id"]: p.get("hash", 0) for p in device_pages}
+    if conn.page_cache.pages is not None:
+        return (
+            {pid: p.get("hash") for pid, p in conn.page_cache.pages.items()},
+            conn.page_cache.main_pages or [],
+        )
+    listing_timeout = _listing_timeout(page_count)
+    try:
+        device_pages = await conn.get_pages(timeout=listing_timeout)
+    except Exception as err:
+        # Not "the device is empty". That assumption is what made a slow
+        # listing catastrophic: every page read as missing, so the sync
+        # rewrote all of them -- the most expensive thing it can do, aimed
+        # at a device that had just shown it was struggling to answer.
+        # Without the hashes there is nothing to sync against, so the pass
+        # is abandoned and the cache left unset, which makes the next sync
+        # read them again.
+        log.error(
+            "Failed to get_pages from device: %s — skipping this sync rather "
+            "than rewriting all %d page(s) blind", err, page_count,
+        )
+        _note_sync_failure(entry, conn, err)
+        return None
+    device_hash_map: dict[int, int | None] = {p["page_id"]: p.get("hash", 0) for p in device_pages}
 
-        try:
-            device_main_pages = await conn.get_main_pages(timeout=listing_timeout)
-        except Exception as err:
-            # Survivable where the page listing is not: an unknown order means
-            # the order gets pushed again, not that every page does.
-            log.debug("Failed to get_main_pages from device: %s", err)
-            device_main_pages = []
-    else:
-        device_hash_map = {pid: p.get("hash") for pid, p in conn.page_cache.pages.items()}
-        device_main_pages = conn.page_cache.main_pages or []
+    try:
+        device_main_pages = await conn.get_main_pages(timeout=listing_timeout)
+    except Exception as err:
+        # Survivable where the page listing is not: an unknown order means
+        # the order gets pushed again, not that every page does.
+        log.debug("Failed to get_main_pages from device: %s", err)
+        device_main_pages = []
+    return device_hash_map, device_main_pages
 
-    # Build desired state
+
+async def _build_desired_pages(
+    hass: HomeAssistant, entry: ConfigEntry, effective: Any, log: Any,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    """Build desired `set_page` payloads and visible main-page IDs."""
+    pages = effective.pages
     build_started = time.monotonic()
-    desired_pages = []
-    main_page_ids = []
+    desired_pages: list[dict[str, Any]] = []
+    main_page_ids: list[int] = []
     # Built once: every input here is the same for all pages, and
     # `build_page_context` walks the whole list, so building it per page made
     # this loop O(N²).
@@ -423,6 +416,245 @@ async def _sync_config_to_device(
         "Built %d page payloads in %.0f ms",
         len(desired_pages), (time.monotonic() - build_started) * 1000,
     )
+    return desired_pages, main_page_ids
+
+
+async def _apply_page_writes(
+    conn: Any,
+    entry: ConfigEntry,
+    writes: list[dict[str, Any]],
+    pages_to_add: set[int],
+    add_failed: set[int],
+    add_skipped: set[int],
+    known_pages: dict[int, dict[str, Any]],
+    unsure: set[int],
+    rejected: set[int],
+    progress: Callable[[int, int], None] | None,
+    log: Any,
+) -> list[int]:
+    """Write new/updated pages to the device and return any failed page IDs."""
+    failed: list[int] = []
+    total = len(writes)
+    if progress is not None:
+        progress(0, total)
+    sets = _GiveUp(entry, "page writes")
+    for n, page_data in enumerate(writes, 1):
+        if progress is not None and n > 1:
+            progress(n - 1, total)
+        pid = page_data["page_id"]
+        if pid in rejected or pid in add_skipped:
+            continue
+        if sets.tripped:
+            sets.skip(pid)
+            known_pages.pop(pid, None)
+            failed.append(pid)
+            continue
+        # A page the device has just been told to create holds nothing yet, and
+        # one whose `add_page` was refused is of unknown content — both need
+        # the whole payload. Only a page we last wrote ourselves can be sent as
+        # a delta, because only then is there a known state to merge against.
+        payload = (
+            page_data if pid in pages_to_add
+            else _page_delta(known_pages.get(pid), page_data)
+        )
+        ok = await _send_page_op(
+            partial(conn.set_page, timeout=PAGE_WRITE_TIMEOUT, **payload),
+            "set_page", pid, n, total, log=log,
+        )
+        sets.note(ok)
+        if ok:
+            if pid in add_failed:
+                log.info(
+                    "Page %d was written despite add_page being refused — the "
+                    "device already held it but did not report it in get_pages",
+                    pid,
+                )
+            known_pages[pid] = page_data
+            unsure.discard(pid)
+        else:
+            # Forgetting the page keeps the next sync honest: it is in an
+            # unknown state, so it has to be rewritten rather than skipped as
+            # unchanged. It may still be on the device, so it is remembered as
+            # one to delete should it leave the config.
+            known_pages.pop(pid, None)
+            unsure.add(pid)
+            failed.append(pid)
+            if pid in add_failed:
+                # Refused both ways: the device will not store this page at
+                # all. Nothing HA sends changes that, so stop asking.
+                rejected.add(pid)
+        if n < total:
+            # 20-odd back-to-back page writes each kick off a batch of image
+            # fetches on the device. A breather between them spreads that burst
+            # out instead of handing the device the whole thing at once.
+            await asyncio.sleep(PAGE_WRITE_PACING)
+    sets.report()
+    if progress is not None:
+        progress(total, total)
+    return failed
+
+
+async def _sync_main_pages(
+    conn: Any,
+    main_page_ids: list[int],
+    known_pages: dict[int, dict[str, Any]],
+    device_main_pages: list[int],
+    order_changed: bool,
+    log: Any,
+) -> Exception | None:
+    """Push `set_main_pages` when needed; return the error on failure, else None."""
+    # Listing only the pages that actually made it, and sent whenever that list
+    # or the order moved. Previously a single timed-out page raised straight
+    # past this call, so navigation kept the order from before the edit — which
+    # is what "the page is there but it never synced" looked like from the
+    # sofa. Sending it on *every* sync is the opposite mistake: it made the
+    # device rewrite its page setup for nothing after a plain button edit.
+    deliverable = [pid for pid in main_page_ids if pid in known_pages]
+    order_errors: list[Exception] = []
+    if order_changed or deliverable != device_main_pages:
+        if await _send_page_op(
+            partial(conn.set_main_pages, deliverable), "set_main_pages", None,
+            error_sink=order_errors, log=log,
+        ):
+            conn.page_cache.main_pages = list(deliverable)
+            return None
+        conn.page_cache.main_pages = None
+        # The pages may all be stored and still be in the wrong order, and
+        # order is the whole of what navigation shows. Reporting success
+        # here would reset the failure counter and leave nothing to retry.
+        return (
+            order_errors[0] if order_errors
+            else RuntimeError("set_main_pages failed")
+        )
+    # Already the order the device reported this pass, so there is nothing
+    # to write -- but the cache may not have known that yet.
+    conn.page_cache.main_pages = list(deliverable)
+    return None
+
+
+async def _remove_stale_pages(
+    conn: Any,
+    device_page_ids: set[int],
+    desired_page_ids: set[int],
+    remove_order: list[int],
+    stray_pages: list[int],
+    known_pages: dict[int, dict[str, Any]],
+    unsure: set[int],
+    rejected: set[int],
+    device_main_pages: list[int],
+    log: Any,
+) -> tuple[list[int], list[int], int]:
+    """Delete pages the device should no longer hold, using clear_all when wiping."""
+    # Nothing the device holds survives this sync: a remote just added, whose
+    # pages belong to whoever had it before, or a configuration emptied in the
+    # panel. `clear_all` says that in one command instead of one per page, and
+    # takes the pages that were written without being confirmed with it --
+    # there is nothing left for them to collide with. Falls through to the
+    # per-page deletes if the device will not take it, since the outcome, not
+    # the command, is what matters.
+    wipe_all = bool(device_page_ids) and not (desired_page_ids & device_page_ids)
+    if wipe_all:
+        try:
+            await conn.clear_all()
+        except Exception as err:
+            log.warning("clear_all was refused (%s); deleting page by page", err)
+            wipe_all = False
+        else:
+            log.info("Removed all %d page(s) the device held", len(device_page_ids))
+            known_pages.clear()
+            # `clear_all` forgets the page table, and the dict this sync is
+            # recording into is that table: hand it back, emptied, so the
+            # writes below are remembered instead of going to an orphan.
+            conn.page_cache.pages = known_pages
+            unsure.clear()
+            # Nothing is on the device to refuse any more.
+            rejected.clear()
+            # The order went with the pages; what the listing said it was no
+            # longer describes anything.
+            return [], [], 0
+
+    failed: list[int] = []
+    for pid in remove_order:
+        if await _send_page_op(partial(conn.del_page, pid), "del_page", pid, log=log):
+            known_pages.pop(pid, None)
+        else:
+            failed.append(pid)
+
+    # One try each: the device may never have stored the page, and then it
+    # refuses the delete -- which is the outcome wanted anyway.
+    for pid in stray_pages:
+        unsure.discard(pid)
+        try:
+            await conn.del_page(pid)
+        except Exception as err:
+            log.debug("del_page for page %s, which may never have landed: %s", pid, err)
+        else:
+            log.info("Removed page %s, which the device held without having confirmed it", pid)
+
+    return failed, device_main_pages, len(remove_order)
+
+
+async def _add_missing_pages(
+    conn: Any,
+    entry: ConfigEntry,
+    add_order: list[int],
+    rejected: set[int],
+    unsure: set[int],
+    log: Any,
+) -> tuple[set[int], set[int], list[int]]:
+    """Create pages the device does not yet hold, tripping _GiveUp on repeated failures."""
+    # A failed `add_page` does not take its `set_page` down with it. Older
+    # firmware answers `[-4] "data"."page_id"` both for an ID it will not
+    # accept and for one it already holds, so a device that under-reports its
+    # pages would leave HA re-adding a page that exists and never writing it.
+    # Attempting the write anyway costs one round-trip on a path that was
+    # already failing, and tells "cannot store this page" from "already had it".
+    add_failed: set[int] = set()
+    adds = _GiveUp(entry, "page adds")
+    for pid in add_order:
+        if pid in rejected:
+            continue
+        if adds.tripped:
+            adds.skip(pid)
+            continue
+        ok = await _send_page_op(
+            partial(_add_page_if_missing, conn, pid), "add_page", pid, log=log,
+        )
+        adds.note(ok)
+        if not ok:
+            add_failed.add(pid)
+            unsure.add(pid)
+    adds.report()
+    # Never asked to create, so not written either -- and not marked as refused,
+    # since the remote was never asked about them.
+    return add_failed, set(adds.skipped), list(adds.skipped)
+
+
+async def _sync_config_to_device(
+    hass: HomeAssistant, entry: ConfigEntry, conn: Any,
+    progress: Callable[[int, int], None] | None = None,
+) -> bool:
+    """Sync pages to *conn*, which `sync_config_to_device` holds the lock for.
+
+    Uses the protocol commands: get_pages, clear_all/add_page/set_page/set_main_pages.
+    """
+    log = device_logger(_LOGGER, entry)
+    device_id = entry_device_id(entry)
+    if not device_id:
+        log.debug("No device_id for this entry")
+        return False
+    effective = await async_effective_pages(hass, entry)
+    pages = effective.pages
+    if effective.placeholder:
+        log.debug("The remote has no pages of its own; sending the placeholders")
+
+    device_state = await _read_device_state(entry, conn, len(pages), log)
+    if device_state is None:
+        return False
+    device_hash_map, device_main_pages = device_state
+
+    # Build desired state
+    desired_pages, main_page_ids = await _build_desired_pages(hass, entry, effective, log)
 
     desired_hash_map = {p["page_id"]: p["hash"] for p in desired_pages}
     desired_page_ids = set(desired_hash_map.keys())
@@ -494,175 +726,30 @@ async def _sync_config_to_device(
         if p["page_id"] not in pages_to_add and p["page_id"] not in pages_to_update
     })
 
-    failed: list[int] = []
-
     # Page IDs the device refused outright earlier in this session. Retrying
     # them costs four round-trips each on every config change and can never
     # succeed, so they are skipped until the next reconnect.
     rejected = conn.page_cache.rejected
     rejected_before = set(rejected)
 
-    # Nothing the device holds survives this sync: a remote just added, whose
-    # pages belong to whoever had it before, or a configuration emptied in the
-    # panel. `clear_all` says that in one command instead of one per page, and
-    # takes the pages that were written without being confirmed with it --
-    # there is nothing left for them to collide with. Falls through to the
-    # per-page deletes if the device will not take it, since the outcome, not
-    # the command, is what matters.
-    wipe_all = bool(device_page_ids) and not (desired_page_ids & device_page_ids)
-    if wipe_all:
-        try:
-            await conn.clear_all()
-        except Exception as err:
-            log.warning("clear_all was refused (%s); deleting page by page", err)
-            wipe_all = False
-        else:
-            log.info("Removed all %d page(s) the device held", len(device_page_ids))
-            known_pages.clear()
-            # `clear_all` forgets the page table, and the dict this sync is
-            # recording into is that table: hand it back, emptied, so the
-            # writes below are remembered instead of going to an orphan.
-            conn.page_cache.pages = known_pages
-            unsure.clear()
-            # Nothing is on the device to refuse any more.
-            rejected.clear()
-            # The order went with the pages; what the listing said it was no
-            # longer describes anything.
-            device_main_pages = []
-            # Both lists are what the wipe just did, in one command.
-            remove_order = []
-            stray_pages = []
-
-    for pid in remove_order:
-        if await _send_page_op(partial(conn.del_page, pid), "del_page", pid, log=log):
-            known_pages.pop(pid, None)
-        else:
-            failed.append(pid)
-
-    # One try each: the device may never have stored the page, and then it
-    # refuses the delete -- which is the outcome wanted anyway.
-    for pid in stray_pages:
-        unsure.discard(pid)
-        try:
-            await conn.del_page(pid)
-        except Exception as err:
-            log.debug("del_page for page %s, which may never have landed: %s", pid, err)
-        else:
-            log.info("Removed page %s, which the device held without having confirmed it", pid)
-
-    # A failed `add_page` does not take its `set_page` down with it. Older
-    # firmware answers `[-4] "data"."page_id"` both for an ID it will not
-    # accept and for one it already holds, so a device that under-reports its
-    # pages would leave HA re-adding a page that exists and never writing it.
-    # Attempting the write anyway costs one round-trip on a path that was
-    # already failing, and tells "cannot store this page" from "already had it".
-    add_failed = set()
-    adds = _GiveUp(entry, "page adds")
-    for pid in add_order:
-        if pid in rejected:
-            continue
-        if adds.tripped:
-            adds.skip(pid)
-            continue
-        ok = await _send_page_op(
-            partial(_add_page_if_missing, conn, pid), "add_page", pid, log=log,
-        )
-        adds.note(ok)
-        if not ok:
-            add_failed.add(pid)
-            unsure.add(pid)
-    adds.report()
-    # Never asked to create, so not written either -- and not marked as refused,
-    # since the remote was never asked about them.
-    add_skipped = set(adds.skipped)
-    failed.extend(adds.skipped)
+    failed, device_main_pages, remove_count = await _remove_stale_pages(
+        conn, device_page_ids, desired_page_ids, remove_order, stray_pages,
+        known_pages, unsure, rejected, device_main_pages, log,
+    )
+    add_failed, add_skipped, skipped_list = await _add_missing_pages(
+        conn, entry, add_order, rejected, unsure, log,
+    )
+    failed.extend(skipped_list)
 
     total = len(writes)
-    if progress is not None:
-        progress(0, total)
-    sets = _GiveUp(entry, "page writes")
-    for n, page_data in enumerate(writes, 1):
-        if progress is not None and n > 1:
-            progress(n - 1, total)
-        pid = page_data["page_id"]
-        if pid in rejected or pid in add_skipped:
-            continue
-        if sets.tripped:
-            sets.skip(pid)
-            known_pages.pop(pid, None)
-            failed.append(pid)
-            continue
-        # A page the device has just been told to create holds nothing yet, and
-        # one whose `add_page` was refused is of unknown content — both need
-        # the whole payload. Only a page we last wrote ourselves can be sent as
-        # a delta, because only then is there a known state to merge against.
-        payload = (
-            page_data if pid in pages_to_add
-            else _page_delta(known_pages.get(pid), page_data)
-        )
-        ok = await _send_page_op(
-            partial(conn.set_page, timeout=PAGE_WRITE_TIMEOUT, **payload),
-            "set_page", pid, n, total, log=log,
-        )
-        sets.note(ok)
-        if ok:
-            if pid in add_failed:
-                log.info(
-                    "Page %d was written despite add_page being refused — the "
-                    "device already held it but did not report it in get_pages",
-                    pid,
-                )
-            known_pages[pid] = page_data
-            unsure.discard(pid)
-        else:
-            # Forgetting the page keeps the next sync honest: it is in an
-            # unknown state, so it has to be rewritten rather than skipped as
-            # unchanged. It may still be on the device, so it is remembered as
-            # one to delete should it leave the config.
-            known_pages.pop(pid, None)
-            unsure.add(pid)
-            failed.append(pid)
-            if pid in add_failed:
-                # Refused both ways: the device will not store this page at
-                # all. Nothing HA sends changes that, so stop asking.
-                rejected.add(pid)
-        if n < total:
-            # 20-odd back-to-back page writes each kick off a batch of image
-            # fetches on the device. A breather between them spreads that burst
-            # out instead of handing the device the whole thing at once.
-            await asyncio.sleep(PAGE_WRITE_PACING)
-    sets.report()
-    if progress is not None:
-        progress(total, total)
+    failed.extend(await _apply_page_writes(
+        conn, entry, writes, pages_to_add, add_failed, add_skipped,
+        known_pages, unsure, rejected, progress, log,
+    ))
 
-    # Listing only the pages that actually made it, and sent whenever that list
-    # or the order moved. Previously a single timed-out page raised straight
-    # past this call, so navigation kept the order from before the edit — which
-    # is what "the page is there but it never synced" looked like from the
-    # sofa. Sending it on *every* sync is the opposite mistake: it made the
-    # device rewrite its page setup for nothing after a plain button edit.
-    deliverable = [pid for pid in main_page_ids if pid in known_pages]
-    order_error: Exception | None = None
-    order_errors: list[Exception] = []
-    if order_changed or deliverable != device_main_pages:
-        if await _send_page_op(
-            partial(conn.set_main_pages, deliverable), "set_main_pages", None,
-            error_sink=order_errors, log=log,
-        ):
-            conn.page_cache.main_pages = list(deliverable)
-        else:
-            conn.page_cache.main_pages = None
-            # The pages may all be stored and still be in the wrong order, and
-            # order is the whole of what navigation shows. Reporting success
-            # here would reset the failure counter and leave nothing to retry.
-            order_error = (
-                order_errors[0] if order_errors
-                else RuntimeError("set_main_pages failed")
-            )
-    else:
-        # Already the order the device reported this pass, so there is nothing
-        # to write -- but the cache may not have known that yet.
-        conn.page_cache.main_pages = list(deliverable)
+    order_error = await _sync_main_pages(
+        conn, main_page_ids, known_pages, device_main_pages, order_changed, log,
+    )
 
     newly_rejected = rejected - rejected_before
     if newly_rejected:
@@ -680,7 +767,7 @@ async def _sync_config_to_device(
             "Page sync incomplete: %d of %d page writes failed (pages %s). "
             "The pages that did sync are live; the rest are retried on the "
             "next config change or reconnect.",
-            len(failed), len(remove_order) + len(add_order) + total, names,
+            len(failed), remove_count + len(add_order) + total, names,
         )
         # Counted like a wholesale failure even though most pages landed: a
         # remote that drops the same page every time is the fault nobody goes

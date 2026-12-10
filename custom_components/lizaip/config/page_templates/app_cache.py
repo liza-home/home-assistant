@@ -204,7 +204,7 @@ async def async_load_icon(hass: HomeAssistant, value: str) -> bytes | None:
 
 async def _async_prefetch(hass: HomeAssistant, values: list[str]) -> None:
     """Fetch, one at a time, the icons that are not on disk yet."""
-    from ...imgserv.httpsocket import async_fetch_media_bytes
+    from ...imgserv.render_media import async_fetch_media_bytes
 
     for value in dict.fromkeys(values):
         path = _icon_path(hass, value)

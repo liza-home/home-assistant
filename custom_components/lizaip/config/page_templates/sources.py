@@ -227,6 +227,36 @@ async def _browse(entity: Any, content_type: Any, content_id: Any, timeout: int)
     )
 
 
+async def _expand_browse_children(
+    entity: Any,
+    entity_id: str,
+    children: list[Any],
+    items: list[dict[str, Any]],
+    max_items: int,
+    timeout: int,
+    *,
+    skip_playable: bool = False,
+) -> None:
+    """Expand one level of expandable browse children into *items*."""
+    for child in children:
+        if not getattr(child, "can_expand", False):
+            continue
+        if skip_playable and getattr(child, "can_play", False):
+            continue
+        try:
+            sub = await _browse(
+                entity, child.media_content_type, child.media_content_id, timeout,
+            )
+            items.extend(_extract_playable_items(sub, max_items - len(items)))
+            if len(items) >= max_items:
+                break
+        except TimeoutError:
+            _LOGGER.debug("browse_media expand timed out for %s/%s", entity_id, child.title)
+            continue
+        except Exception:
+            continue
+
+
 async def try_browse_media(entity: Any, entity_id: str, max_items: int) -> list[dict[str, Any]]:
     """Try favorite browse folders first, then root browse as fallback.
 
@@ -245,17 +275,9 @@ async def try_browse_media(entity: Any, entity_id: str, max_items: int) -> list[
                     )
                     return items
                 # Favorites may sit inside non-playable folders.
-                for child in result.children:
-                    if getattr(child, "can_expand", False):
-                        try:
-                            sub = await _browse(
-                                entity, child.media_content_type, child.media_content_id, 15,
-                            )
-                            items.extend(_extract_playable_items(sub, max_items - len(items)))
-                            if len(items) >= max_items:
-                                break
-                        except Exception:
-                            continue
+                await _expand_browse_children(
+                    entity, entity_id, result.children, items, max_items, 15,
+                )
                 if items:
                     _LOGGER.debug(
                         "browse_media(%s) returned %d items (expanded) for %s",
@@ -283,20 +305,10 @@ async def try_browse_media(entity: Any, entity_id: str, max_items: int) -> list[
 
     # Expand one level of favorites/playlists folders.
     if len(items) < max_items:
-        for child in result.children:
-            if getattr(child, "can_expand", False) and not getattr(child, "can_play", False):
-                try:
-                    sub = await _browse(
-                        entity, child.media_content_type, child.media_content_id, 10,
-                    )
-                    items.extend(_extract_playable_items(sub, max_items - len(items)))
-                    if len(items) >= max_items:
-                        break
-                except TimeoutError:
-                    _LOGGER.debug("browse_media expand timed out for %s/%s", entity_id, child.title)
-                    continue
-                except Exception:
-                    continue
+        await _expand_browse_children(
+            entity, entity_id, result.children, items, max_items, 10,
+            skip_playable=True,
+        )
 
     if items:
         _LOGGER.debug("browse_media returned %d items for %s", len(items), entity_id)
@@ -1023,5 +1035,5 @@ def spec_key(source_id: str, spec: dict[str, Any] | None) -> str:
         raw = json.dumps(spec or {}, sort_keys=True, separators=(",", ":"), default=str)
     except (TypeError, ValueError):
         raw = repr(sorted((spec or {}).items()))
-    digest = hashlib.md5(f"{source_id}|{raw}".encode()).hexdigest()
+    digest = hashlib.sha256(f"{source_id}|{raw}".encode()).hexdigest()
     return f"{source_id}:{digest[:12]}"

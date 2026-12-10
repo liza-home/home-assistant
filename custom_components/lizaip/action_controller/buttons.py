@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 import voluptuous as vol
@@ -104,7 +105,7 @@ def _actions_fingerprint(actions: list[Any]) -> str:
     safe direction: a false "changed" recompiles a Script, a false "unchanged"
     would run the button's old behaviour until the next reload.
     """
-    return hashlib.md5(repr(actions).encode()).hexdigest()
+    return hashlib.sha256(repr(actions).encode()).hexdigest()
 
 
 async def _get_script(
@@ -237,6 +238,36 @@ _TV_DEVICE_CLASS = "tv"
 _TURN_ON_FEATURE = 128
 
 
+def _step_service(step: Any) -> str:
+    """Return a step's ``domain.service`` string, or ``""`` when absent/invalid."""
+    if not isinstance(step, dict):
+        return ""
+    service = step.get("action") or step.get("service") or ""
+    return service if isinstance(service, str) and "." in service else ""
+
+
+def _step_data(step: Any) -> dict[str, Any]:
+    """Return a step's payload dict (``data`` or ``service_data``), or ``{}``."""
+    if not isinstance(step, dict):
+        return {}
+    data = step.get("data") or step.get("service_data")
+    return data if isinstance(data, dict) else {}
+
+
+@contextmanager
+def _button_render_scope(
+    hass: HomeAssistant,
+    entry: ConfigEntry | None,
+    assign: Mapping[str, Any],
+    template: Any,
+) -> Iterator[None]:
+    """Open the page/button/language/variables scopes used when rendering a tile."""
+    with page_scope(template), button_scope(
+        resolve_step_entity(first_step(dict(assign)), hass), hass,
+    ), language_scope(get_ui_language(hass, entry)), variables_scope(entry):
+        yield
+
+
 def _inferred_prelude(hass: HomeAssistant, step: Any) -> list[dict[str, Any]]:
     """Infer a wake prelude for *step*, or return ``[]`` if it needs none.
 
@@ -260,13 +291,8 @@ def _inferred_prelude(hass: HomeAssistant, step: Any) -> list[dict[str, Any]]:
 
     Runs on every press over possibly hand-edited JSON, so every lookup is
     defensive; a state object may be missing for an unseen entity."""
-    if not isinstance(step, dict):
-        return []
-
-    service = step.get("action") or step.get("service") or ""
-    if not isinstance(service, str) or "." not in service:
-        return []
-    if service_name(service) not in _WAKE_BEFORE_SERVICES:
+    service = _step_service(step)
+    if not service or service_name(service) not in _WAKE_BEFORE_SERVICES:
         return []
 
     entity_id = resolve_step_entity(step, hass)
@@ -335,21 +361,15 @@ def _inferred_verification(
 
     Reads no state at all: everything the check needs is resolved inside the
     script, which keeps the emitted sequence identical from press to press."""
-    if not isinstance(step, dict):
-        return [], []
-
-    service = step.get("action") or step.get("service") or ""
-    if not isinstance(service, str) or "." not in service:
-        return [], []
-    if service_name(service) not in _VERIFIABLE_SERVICES:
+    service = _step_service(step)
+    if not service or service_name(service) not in _VERIFIABLE_SERVICES:
         return [], []
 
     entity_id = resolve_step_entity(step, hass)
     if not entity_id or not isinstance(entity_id, str):
         return [], []
 
-    data = step.get("data") or step.get("service_data") or {}
-    flat = normalise_payload(data)
+    flat = normalise_payload(_step_data(step))
     if flat.get("media_content_type") != _APP_LAUNCH_CONTENT_TYPE:
         return [], []
     expected = flat.get("media_content_id")
@@ -373,11 +393,9 @@ def _launch_step(hass: HomeAssistant, step: Any) -> dict[str, Any] | None:
     """
     from ..config.page_templates.tv_platform.samsung_tv import samsung_host
 
-    if not isinstance(step, dict):
+    if _step_service(step) != "media_player.play_media":
         return None
-    if (step.get("action") or step.get("service")) != "media_player.play_media":
-        return None
-    flat = normalise_payload(step.get("data") or step.get("service_data") or {})
+    flat = normalise_payload(_step_data(step))
     app_id = flat.get("media_content_id")
     if flat.get("media_content_type") != _APP_LAUNCH_CONTENT_TYPE or not isinstance(app_id, str):
         return None
@@ -399,9 +417,9 @@ def _toggle_attribute_step(hass: HomeAssistant, step: Any) -> dict[str, Any] | N
     editor writes and the direction is filled in here, as Jinja so that every
     press runs the same sequence.
     """
-    if not isinstance(step, dict):
+    service = _step_service(step)
+    if not service:
         return None
-    service = step.get("action") or step.get("service") or ""
     attribute = service_to_attribute(service_name(service))
     key = "service_data" if "service_data" in step else "data"
     data = step.get(key) or {}
@@ -453,14 +471,9 @@ async def _fire_cycle_update(
     entry_id: str,
 ) -> None:
     """:func:`_fire_cycle_update_in_scope`, reading ``${_device}`` as the page has it."""
+    entry = hass.config_entries.async_get_entry(entry_id) if entry_id else None
     template, page_color = await _page_meta(get_store(hass), device_id, page_id)
-    with page_scope(template), button_scope(
-        resolve_step_entity(first_step(dict(assign)), hass), hass,
-    ), language_scope(get_ui_language(
-        hass, hass.config_entries.async_get_entry(entry_id) if entry_id else None,
-    )), variables_scope(getattr(
-        hass.config_entries.async_get_entry(entry_id) if entry_id else None, "options", None,
-    )):
+    with _button_render_scope(hass, entry, assign, template):
         await _fire_cycle_update_in_scope(
             hass, device_id, page_id, button_key, assign, entry_id,
             page_color=page_color,
@@ -603,8 +616,8 @@ async def _fire_optimistic_update(
         return
 
     step = own_actions[0] if isinstance(own_actions[0], dict) else {}
-    service = step.get("action") or step.get("service") or ""
-    if not isinstance(service, str) or "." not in service:
+    service = _step_service(step)
+    if not service:
         log.debug("Optimistic: no valid service in step — skipping (step=%s)", step)
         return
     svc = service_name(service)
@@ -650,15 +663,10 @@ async def _fire_optimistic_update(
 
     # Variables read as the sync reads them; one with no value falls back to
     # the themed icon, and with neither there is nothing to predict.
+    entry = hass.config_entries.async_get_entry(entry_id) if entry_id else None
     template, page_color = await _page_meta(store, device_id, page_id)
 
-    with page_scope(template), button_scope(
-        resolve_step_entity(first_step(dict(assign)), hass), hass,
-    ), language_scope(get_ui_language(
-        hass, hass.config_entries.async_get_entry(entry_id) if entry_id else None,
-    )), variables_scope(getattr(
-        hass.config_entries.async_get_entry(entry_id) if entry_id else None, "options", None,
-    )):
+    with _button_render_scope(hass, entry, assign, template):
         # The sync's order, so a picture the user gave the button survives the
         # press instead of giving way to the predicted state's glyph.
         from ..config.button_rendering import library_names, live_button_icon
@@ -667,11 +675,6 @@ async def _fire_optimistic_update(
     if not icon:
         log.debug("Optimistic: predicted icon has no value — skipping")
         return
-
-    # Resolved here rather than below with the language, because the style call
-    # needs it: the fill quantum has to match the one the sync and the listener
-    # used, or this optimistic repaint would show a level neither of them draws.
-    entry = hass.config_entries.async_get_entry(entry_id) if entry_id else None
 
     # Against the *predicted* state, not the current one: a press that turns a
     # lamp off must not draw the off icon in the style it is about to lose.
@@ -745,13 +748,17 @@ async def longtouch_assignment(
     entry_id: str,
     button_key: str,
     page_id: int = _DEFAULT_PAGE_ID,
+    *,
+    resolved: tuple[str | None, dict[str, Any] | None] | None = None,
 ) -> list[Any]:
     """The long-touch steps *button_key* runs now; ``[]`` when it has none.
 
     Also ``[]`` while the remote's settings have long touch off: the steps stay
     stored, but the button clicks on press as if they were not there.
     """
-    device_id, assign = await resolve_button_assignment(hass, entry_id, button_key, page_id)
+    if resolved is None:
+        resolved = await resolve_button_assignment(hass, entry_id, button_key, page_id)
+    device_id, assign = resolved
     steps = longtouch_steps(assign)
     # No device means no assignment, so no steps: the second test already holds.
     if not steps or device_id is None:
@@ -824,7 +831,10 @@ async def execute_longtouch(
     button shows.
     """
     log = device_logger(_LOGGER, hass.config_entries.async_get_entry(entry_id))
-    actions = await longtouch_assignment(hass, entry_id, button_key, page_id)
+    resolved = await resolve_button_assignment(hass, entry_id, button_key, page_id)
+    actions = await longtouch_assignment(
+        hass, entry_id, button_key, page_id, resolved=resolved,
+    )
     if not actions:
         log.debug("execute_longtouch: no long touch for %s/%s", page_id, button_key)
         return
@@ -836,7 +846,7 @@ async def execute_longtouch(
     )
     if script is None:
         return
-    _device_id, assign = await resolve_button_assignment(hass, entry_id, button_key, page_id)
+    _, assign = resolved
     context = await _press_context(hass, log, assign, page_id, button_key)
     if context is None:
         return
@@ -932,8 +942,9 @@ async def execute_action(
     # Preserve the button's own steps for verification retries. A ``toggle``
     # block may substitute a different rule's steps here; ``config`` stays the
     # declared default that everything else in the integration reads.
+    is_cycle = toggle_mode(assign) == MODE_CYCLE
     cycle_step: int | None = None
-    if toggle_mode(assign) == MODE_CYCLE and (rules := toggle_rules(assign)):
+    if is_cycle and (rules := toggle_rules(assign)):
         # Read before `resolve_toggle_steps` advances it: the step this press runs.
         cycle_step = cycle_index(entry_id, page_id, button_key, len(rules))
         await _evict_cycle_steps(hass, entry_id, page_id, button_key, len(rules))
@@ -972,9 +983,7 @@ async def execute_action(
             )
 
     # Order: wake, capture, button action, check; non-list siblings are ignored.
-    actions = _runnable_steps(
-        hass, own_actions, entry_id, toggle=toggle_mode(assign) != MODE_CYCLE,
-    )
+    actions = _runnable_steps(hass, own_actions, entry_id, toggle=not is_cycle)
     if capture:
         actions = capture + actions
     if isinstance(before, list) and before:
@@ -997,7 +1006,7 @@ async def execute_action(
 
     # A cycle button has no state listener to correct it, so its repaint is
     # unconditional and comes first: see _fire_cycle_update.
-    if toggle_mode(assign) == MODE_CYCLE:
+    if is_cycle:
         await _fire_cycle_update(
             hass, device_id, page_id, button_key, assign, entry_id,
         )

@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any, Final
 
 from homeassistant.core import HomeAssistant
 
-from ..shared.variables_calc import entry_options
+from ..shared.firmware import firmware_allows
+from ..shared.variables_calc import split_entry_options
 
 if TYPE_CHECKING:
     from homeassistant.components.websocket_api import ActiveConnection
@@ -21,8 +22,14 @@ MAX_PAGES_MIN: Final = 1
 PAGE_LIMIT_CODE: Final = "page_limit_reached"
 
 
-def read_max_pages_enabled(options: object) -> bool:
-    """Whether an entry's ``options`` limit its pages. Only a real False turns it off."""
+def read_max_pages_enabled(options: object, *, firmware: object = None) -> bool:
+    """Whether an entry or its ``options`` limit its pages.
+
+    Unlimited on firmware ``>= 11.5.0``. Otherwise only a real False turns it off.
+    """
+    options, firmware = split_entry_options(options, firmware)
+    if firmware_allows(firmware, minimum="11.5.0"):
+        return False
     get = getattr(options, "get", None)
     return get is None or get(CONF_MAX_PAGES_ENABLED) is not False
 
@@ -38,10 +45,11 @@ def read_max_pages(options: object) -> int:
 
 def page_limit(hass: HomeAssistant, entry_id: str) -> int | None:
     """The most pages *entry_id*'s remote may hold, or None for no limit."""
-    options = entry_options(hass, entry_id)
-    if not read_max_pages_enabled(options):
+    entries = getattr(hass, "config_entries", None)
+    entry = entries.async_get_entry(entry_id) if entries is not None else None
+    if not read_max_pages_enabled(entry):
         return None
-    return read_max_pages(options)
+    return read_max_pages(getattr(entry, "options", None))
 
 
 def page_room_error(hass: HomeAssistant, entry_id: str, before: int, after: int) -> str | None:

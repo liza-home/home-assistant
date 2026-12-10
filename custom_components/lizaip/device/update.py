@@ -88,10 +88,11 @@ def _normalize_version(version: str | None) -> str | None:
 
 
 def _trusted_asset(url: Any) -> bool:
-    """Whether *url* is an http(s) image on the release server's own host.
+    """Whether *url* is an image on the release server's own host without scheme downgrade.
 
     The remote downloads the image itself, so whatever a release names is
-    what it installs; a release pointing at another host is not followed.
+    what it installs; a release pointing at another host or downgrading
+    ``https`` to ``http`` is not followed.
     """
     if not isinstance(url, str):
         return False
@@ -99,7 +100,8 @@ def _trusted_asset(url: Any) -> bool:
         asset, api = URL(url), URL(FIRMWARE_RELEASE_API)
     except ValueError:
         return False
-    return asset.scheme in ("http", "https") and bool(asset.host) and asset.host == api.host
+    allowed_schemes = ("https",) if api.scheme == "https" else ("http", "https")
+    return asset.scheme in allowed_schemes and bool(asset.host) and asset.host == api.host
 
 
 def _firmware_asset_url(release: dict[str, Any]) -> str | None:

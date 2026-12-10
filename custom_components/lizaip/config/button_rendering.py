@@ -295,9 +295,9 @@ def _resolve_button_tooltip_ladder(
     entry_id = page_id = button_key = None
     if button_ref:
         entry_id, page_id, button_key = button_ref
-    _, toggle_state = subject_for_assign(assign, hass, state)
+    _, state_obj = subject_for_assign(assign, hass, state)
     rule_text = toggle_tooltip(
-        assign, toggle_state, entry_id, page_id, button_key, hass, entry,
+        assign, state_obj, entry_id, page_id, button_key, hass, entry,
     )
     if rule_text:
         return rule_text
@@ -355,7 +355,6 @@ def _resolve_button_tooltip_ladder(
     if not svc:
         return static_name
 
-    _, state_obj = subject_for_assign(assign, hass, state)
     current_state = state_obj.state if state_obj else ""
 
     # Off, a state-derived label is a variable too: the action's fixed name stands.

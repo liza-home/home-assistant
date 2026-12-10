@@ -626,6 +626,117 @@ async def resolve_inline_tokens(
     return template
 
 
+def _resolve_whole_button(
+    resolved: dict[str, tuple[list[DynamicItem], str | None]],
+    specs: dict[str, dict[str, Any]],
+    target_entity: str,
+    bound_source: str,
+    bound_index: int,
+    owned_fields: list[str],
+) -> dict[str, Any]:
+    """Resolve a whole-button token (``@source[N]``)."""
+    items, error = resolved.get(bound_source, ([], "unresolved"))
+    item = items[bound_index] if 0 <= bound_index < len(items) else None
+    if item is not None:
+        return {
+            "tooltip": item.button_tooltip,
+            "icon": item.icon,
+            "action": item.action,
+            "data": dict(item.data),
+            DYNAMIC_KEY: _binding(
+                bound_source, bound_index, specs.get(bound_source, {}), target_entity,
+                owned_fields, item, stale=bool(error), error=error,
+            ),
+        }
+    return {
+        "tooltip": "",
+        "action": "null",
+        DYNAMIC_KEY: _binding(
+            bound_source, bound_index, specs.get(bound_source, {}), target_entity,
+            owned_fields, None, stale=True,
+            error=error or "index out of range",
+        ),
+    }
+
+
+def _resolve_field_button(
+    btn_key: str,
+    btn_def: dict[str, Any],
+    tokens: dict[str, tuple[str, int, str | None]],
+    resolved: dict[str, tuple[list[DynamicItem], str | None]],
+    specs: dict[str, dict[str, Any]],
+    target_entity: str,
+    bound_source: str,
+    bound_index: int,
+    owned_fields: list[str],
+) -> dict[str, Any]:
+    """Resolve per-field dynamic tokens on a button dict."""
+    out: dict[str, Any] = {}
+    bound_fields: list[str] = []
+    bound_item: DynamicItem | None = None
+    if len(owned_fields) != len(tokens):
+        # Mixed-item fields are substituted once but left out of refresh;
+        # one bound item must not overwrite fields from another.
+        _LOGGER.warning(
+            "Template button %r mixes dynamic items (%s); binding to %s[%d] "
+            "and leaving %s static",
+            btn_key,
+            sorted({f"@{s}[{i + 1}]" for s, i, _f in tokens.values()}),
+            bound_source, bound_index + 1,
+            sorted(set(tokens) - set(owned_fields)),
+        )
+    missing = False
+    error_text: str | None = None
+
+    for field, val in btn_def.items():
+        token = tokens.get(field)
+        if token is None:
+            out[field] = val
+            continue
+        source_id, idx, token_field = token
+        items, error = resolved.get(source_id, ([], "unresolved"))
+        item = items[idx] if 0 <= idx < len(items) else None
+        if error:
+            error_text = error
+        if item is None:
+            missing = True
+            error_text = error_text or "index out of range"
+            continue
+        value = field_value(item, token_field or "")
+        if value is None:
+            missing = True
+            error_text = error_text or f"unknown field '{token_field}'"
+            continue
+        out[field] = value
+        if field in owned_fields:
+            bound_item = item
+            bound_fields.append(field)
+
+    binding = _binding(
+        bound_source, bound_index, specs.get(bound_source, {}), target_entity,
+        bound_fields or owned_fields, bound_item,
+        stale=missing or bool(error_text), error=error_text,
+        field_map={
+            f: (tokens[f][2] or "")
+            for f in (bound_fields or owned_fields)
+            if f in tokens
+        },
+    )
+
+    if missing:
+        # Static fields survive missing items so a later refill still has
+        # the template-owned action/slider context.
+        statics = {k: v for k, v in btn_def.items() if k not in tokens}
+        return {
+            **statics,
+            "tooltip": "",
+            "action": statics.get("action") or "null",
+            DYNAMIC_KEY: binding,
+        }
+    out[DYNAMIC_KEY] = binding
+    return out
+
+
 async def resolve_template_variables(
     hass: HomeAssistant,
     template: dict[str, Any],
@@ -681,99 +792,18 @@ async def resolve_template_variables(
 
         bound_source, bound_index, owned_fields = _binding_owner(tokens)
         if "" in tokens:
-            items, error = resolved.get(bound_source, ([], "unresolved"))
-            item = items[bound_index] if 0 <= bound_index < len(items) else None
-            if item is not None:
-                buttons[btn_key] = {
-                    "tooltip": item.button_tooltip,
-                    "icon": item.icon,
-                    "action": item.action,
-                    "data": dict(item.data),
-                    DYNAMIC_KEY: _binding(
-                        bound_source, bound_index, specs.get(bound_source, {}), target_entity,
-                        owned_fields, item, stale=bool(error), error=error,
-                    ),
-                }
-            else:
-                buttons[btn_key] = {
-                    "tooltip": "",
-                    "action": "null",
-                    DYNAMIC_KEY: _binding(
-                        bound_source, bound_index, specs.get(bound_source, {}), target_entity,
-                        owned_fields, None, stale=True,
-                        error=error or "index out of range",
-                    ),
-                }
+            buttons[btn_key] = _resolve_whole_button(
+                resolved, specs, target_entity, bound_source, bound_index, owned_fields,
+            )
             continue
 
         if not isinstance(btn_def, dict):
             continue
 
-        out: dict[str, Any] = {}
-        bound_fields: list[str] = []
-        bound_item: DynamicItem | None = None
-        if len(owned_fields) != len(tokens):
-            # Mixed-item fields are substituted once but left out of refresh;
-            # one bound item must not overwrite fields from another.
-            _LOGGER.warning(
-                "Template button %r mixes dynamic items (%s); binding to %s[%d] "
-                "and leaving %s static",
-                btn_key,
-                sorted({f"@{s}[{i + 1}]" for s, i, _f in tokens.values()}),
-                bound_source, bound_index + 1,
-                sorted(set(tokens) - set(owned_fields)),
-            )
-        missing = False
-        error_text: str | None = None
-
-        for field, val in btn_def.items():
-            token = tokens.get(field)
-            if token is None:
-                out[field] = val
-                continue
-            source_id, idx, token_field = token
-            items, error = resolved.get(source_id, ([], "unresolved"))
-            item = items[idx] if 0 <= idx < len(items) else None
-            if error:
-                error_text = error
-            if item is None:
-                missing = True
-                error_text = error_text or "index out of range"
-                continue
-            value = field_value(item, token_field or "")
-            if value is None:
-                missing = True
-                error_text = error_text or f"unknown field '{token_field}'"
-                continue
-            out[field] = value
-            if field in owned_fields:
-                bound_item = item
-                bound_fields.append(field)
-
-        binding = _binding(
-            bound_source, bound_index, specs.get(bound_source, {}), target_entity,
-            bound_fields or owned_fields, bound_item,
-            stale=missing or bool(error_text), error=error_text,
-            field_map={
-                f: (tokens[f][2] or "")
-                for f in (bound_fields or owned_fields)
-                if f in tokens
-            },
+        buttons[btn_key] = _resolve_field_button(
+            btn_key, btn_def, tokens, resolved, specs, target_entity,
+            bound_source, bound_index, owned_fields,
         )
-
-        if missing:
-            # Static fields survive missing items so a later refill still has
-            # the template-owned action/slider context.
-            statics = {k: v for k, v in btn_def.items() if k not in tokens}
-            buttons[btn_key] = {
-                **statics,
-                "tooltip": "",
-                "action": statics.get("action") or "null",
-                DYNAMIC_KEY: binding,
-            }
-        else:
-            out[DYNAMIC_KEY] = binding
-            buttons[btn_key] = out
 
     _apply_overflow(buttons, overflow_defs)
     return template

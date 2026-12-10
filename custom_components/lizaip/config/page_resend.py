@@ -20,7 +20,9 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 
 from ..runtime import entry_connection
+from ..shared.firmware import firmware_allows
 from ..shared.logs import device_logger
+from ..shared.variables_calc import split_entry_options
 from .device_sync import is_ready
 
 _LOGGER = logging.getLogger(__name__)
@@ -36,8 +38,14 @@ RESEND_DELAY: Final = 0.5
 _pending: dict[str, CALLBACK_TYPE] = {}
 
 
-def read_resend_on_page_open(options: object) -> bool:
-    """Whether an entry's ``options`` resend a page when it is opened. Only a real False stops it."""
+def read_resend_on_page_open(options: object, *, firmware: object = None) -> bool:
+    """Whether an entry or its ``options`` resend a page when it is opened.
+
+    Disabled on firmware ``>= 11.5.0``. Otherwise only a real False stops it.
+    """
+    options, firmware = split_entry_options(options, firmware)
+    if firmware_allows(firmware, minimum="11.5.0"):
+        return False
     get = getattr(options, "get", None)
     if get is None:
         return DEFAULT_RESEND_ON_PAGE_OPEN
@@ -53,7 +61,7 @@ def schedule_page_resend(hass: HomeAssistant, entry_id: str, page_id: Any) -> No
     entry = hass.config_entries.async_get_entry(entry_id)
     if entry is None or not isinstance(page_id, int) or isinstance(page_id, bool):
         return
-    if not read_resend_on_page_open(getattr(entry, "options", None)):
+    if not read_resend_on_page_open(entry):
         return
 
     @callback
