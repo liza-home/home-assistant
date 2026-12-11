@@ -6,9 +6,11 @@ import logging
 import time
 from typing import Any
 
-from homeassistant.core import Event, HomeAssistant
+from homeassistant.core import Context, Event, HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from ..device.const import LIZAIP_EVENT
+from ..device.voice import VOICE_BUTTON
 from ._state import (
     REPEAT_HEARTBEAT_TIMEOUT,
     REPEAT_MAX_SECONDS,
@@ -21,12 +23,12 @@ from ._state import (
 )
 from . import longtouch
 from .buttons import execute_action, resolve_button_assignment
-from ..runtime import get_store
+from ..runtime import entry_connection, get_store
 from ..data import lizaip_data
 from ..config.text_style import key_repeat_timing
 from ..shared.assignment import key_repeats
 from .helpers import _coerce_page_id, _normalize_position, _raw_page_id, _resolve_entry_id
-from ..shared.logs import device_id_logger
+from ..shared.logs import device_id_logger, device_logger
 from .selection import _record_selection
 from .slider_exec import execute_slider_action
 from .sliders import SLIDER_NAME_ALIASES
@@ -118,6 +120,20 @@ def _on_diag(hass: HomeAssistant, data: dict[str, Any]) -> None:
     from ..config.page_resend import schedule_page_resend
 
     schedule_page_resend(hass, entry_id, page_id)
+
+
+async def _start_default_voice(hass: HomeAssistant, entry_id: str, button_key: str) -> None:
+    """Hold-to-talk on a voice key its page leaves unassigned (PROTOCOL.md §12).
+
+    Unassigned means unstamped, so this is the system context ``async_press_context`` gives.
+    """
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if (conn := entry_connection(entry)) is None:
+        return
+    try:
+        await conn.voice.async_start(hass, Context(), hold_button=button_key)
+    except HomeAssistantError as err:
+        device_logger(_LOGGER, entry).info("Voice not started: %s", err)
 
 
 def setup(hass: HomeAssistant) -> None:
@@ -223,6 +239,8 @@ def setup(hass: HomeAssistant) -> None:
             await longtouch.on_touch(hass, entry_id, button_key, page_id)
         elif interaction == "release":
             _stop_repeat(entry_id, button_key)
+            if conn := entry_connection(hass.config_entries.async_get_entry(entry_id)):
+                conn.voice.on_release(button_key)
             await longtouch.on_release(hass, entry_id, button_key)
         elif interaction == "repeat":
             # The remote's own repeat is only a sign the key is still pressed:
@@ -240,6 +258,9 @@ def setup(hass: HomeAssistant) -> None:
 
         # Read once for the repeat and the press; repeats read it afresh.
         resolved = await resolve_button_assignment(hass, entry_id, button_key, page_id)
+        if button_key == VOICE_BUTTON and not resolved[1]:
+            await _start_default_voice(hass, entry_id, button_key)
+            return
         await _start_repeat(hass, entry_id, button_key, page_id, resolved)
         await execute_action(hass, entry_id, button_key, page_id, resolved=resolved)
 

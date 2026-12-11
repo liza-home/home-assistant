@@ -1668,7 +1668,7 @@ A button that shows what plays next on a Sonos speaker adds a
 ### Actions
 
 The actions the integration adds (`lizaip.goto_page`, `lizaip.set_page_visibility`, `lizaip.send_ir`,
-`lizaip.launch_app`, `lizaip.refresh_dynamic_sources`, `lizaip.firmware_update`) are
+`lizaip.start_voice`, `lizaip.stop_voice`, `lizaip.launch_app`, `lizaip.refresh_dynamic_sources`, `lizaip.firmware_update`) are
 listed with their fields in the
 [Actions section of `README.md`](https://github.com/liza-home/home-assistant/blob/main/README.md#actions).
 Automations can also use the device actions on a remote's device page.
@@ -1719,6 +1719,9 @@ actions:
 - The remote only **sends** infrared. It cannot learn codes from another remote;
   they come from the catalogue or from a code you enter.
 - The queue sensor works with **Sonos** speakers only.
+- **Voice** needs remote firmware that can record, and an Assist pipeline. The
+  remote has no speaker, so Assist's answer is not spoken; the remote only shows
+  that it is listening or that something went wrong.
 - The lizaIP panel is for **administrators**. Other users can be allowed to
   configure a remote; see
   [Letting somebody else configure a remote](#letting-somebody-else-configure-a-remote).

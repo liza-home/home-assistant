@@ -45,6 +45,8 @@
     "goto_page": "mdi:arrow-right",
     "launch_app": "mdi:application-export",
     "set_page_visibility": "mdi:eye-off-outline",
-    "send_ir": "mdi:remote"
+    "send_ir": "mdi:remote",
+    "start_voice": "mdi:microphone",
+    "stop_voice": "mdi:microphone-off"
   }
 }

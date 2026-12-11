@@ -81,16 +81,17 @@ ERR_CONFLICT = 409
 ERR_TOO_LARGE = 413
 ERR_MISSING_ITEM = 416
 ERR_UNPROCESSABLE = 422
+ERR_LOCKED = 423
 ERR_RATE_LIMITED = 429
 ERR_INTERNAL = 500
 
 #: The error codes PROTOCOL.md §9 allows a remote to answer with.
 SPEC_ERROR_CODES = frozenset({
     ERR_BAD_REQUEST, ERR_NOT_FOUND, ERR_READ_ONLY, ERR_CONFLICT, ERR_TOO_LARGE,
-    ERR_MISSING_ITEM, ERR_UNPROCESSABLE, ERR_RATE_LIMITED, ERR_INTERNAL,
+    ERR_MISSING_ITEM, ERR_UNPROCESSABLE, ERR_LOCKED, ERR_RATE_LIMITED, ERR_INTERNAL,
 })
 #: Events a remote may send (PROTOCOL.md §8) and requests it may make (§4).
-SPEC_EVENTS = frozenset({"button", "slider", "goto_page", "diag"})
+SPEC_EVENTS = frozenset({"button", "slider", "goto_page", "diag", "voice_stopped"})
 #: Spellings shipped firmware uses for a spec event (PROTOCOL.md §8, "Aliases").
 #: `connection.py` registers the same handler under both, so the event is acted
 #: on either way -- these are listed here only so the check below stops
@@ -194,6 +195,11 @@ def build_response(name: str, seq_id: int, data: dict[str, Any] | None = None) -
     return _encode(
         type=TYPE_RESPONSE, name=name, seq_id=seq_id, success=True, data=data or {}
     )
+
+
+def build_event(name: str, data: dict[str, Any] | None = None) -> str:
+    """Build a JSON event message string; events carry no seq_id."""
+    return _encode(type=TYPE_EVENT, name=name, data=data or {})
 
 
 def build_error_response(name: str, seq_id: int, code: int, message: str) -> str:
@@ -399,6 +405,10 @@ class LizaIPProtocol:
         """Send a successful response."""
         await self._send(build_response(name, seq_id, data), TYPE_RESPONSE, name, seq_id)
 
+    async def send_event(self, name: str, data: dict[str, Any] | None = None) -> bool:
+        """Send an HA → device event; returns False if the transport is gone."""
+        return await self._send(build_event(name, data), TYPE_EVENT, name)
+
     async def send_error(self, name: str, seq_id: int, code: int, message: str) -> None:
         """Send an error response."""
         await self._send(
@@ -412,15 +422,19 @@ class LizaIPProtocol:
         text = raw if isinstance(raw, str) else json.dumps(raw, separators=(",", ":"))
         self._logger.error("PROTOCOL_ERROR: %s: %s", problem, text[:300])
 
-    def handle_raw(self, raw: str) -> None:
-        """Process an incoming raw message. Dispatches to appropriate handler."""
-        self._logger.debug("RX: %s", raw)
+    def note_rx(self) -> None:
+        """Record that the remote just sent something, waking requests that wait on it."""
         try:
             self._last_rx = asyncio.get_running_loop().time()
         except RuntimeError:
             pass
         signal, self._rx_signal = self._rx_signal, asyncio.Event()
         signal.set()
+
+    def handle_raw(self, raw: str) -> None:
+        """Process an incoming raw message. Dispatches to appropriate handler."""
+        self._logger.debug("RX: %s", raw)
+        self.note_rx()
         try:
             msg = parse_message(raw)
         except (json.JSONDecodeError, ValueError) as err:

@@ -187,6 +187,12 @@ class LizaRemotePanel extends HTMLElement {
     this._sequence = [];
     this._editorEl = null;
 
+    // HA pickers whose popup is open; `_render` waits for them. See `_pickerOpen`.
+    this._openPickers = new Set();
+    this._pendingRender = false;
+    this.addEventListener("picker-opened", (e) => this._openPickers.add(e.composedPath()[0]));
+    this.addEventListener("picker-closed", (e) => this._onPickerClosed(e));
+
     // config_changed bookkeeping — see `_onConfigChanged`.
     this._selfSaveEchoUntil = 0;
     this._pendingConfigReload = false;
@@ -1495,7 +1501,27 @@ class LizaRemotePanel extends HTMLElement {
     sr.insertBefore(document.importNode(tpl.content, true), keep[0]);
   }
 
+  /** Whether an HA picker popup is open: a render re-parents it, leaving it
+   *  narrow and empty. One removed while open never reports closing, so a
+   *  detached picker no longer counts. */
+  _pickerOpen() {
+    for (const picker of this._openPickers) {
+      if (!picker.isConnected) this._openPickers.delete(picker);
+    }
+    return this._openPickers.size > 0;
+  }
+
+  _onPickerClosed(e) {
+    this._openPickers.delete(e.composedPath()[0]);
+    if (this._pendingRender && !this._pickerOpen()) this._render();
+  }
+
   _render() {
+    if (this._pickerOpen()) {
+      this._pendingRender = true;
+      return;
+    }
+    this._pendingRender = false;
     try {
       // What this render reads is what the next variable answers may redraw.
       if (this._variables) this._variables.drawn = new Set();

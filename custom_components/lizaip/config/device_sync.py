@@ -28,6 +28,8 @@ from homeassistant.core import HomeAssistant
 from ..device.protocol import (
     DEFAULT_REQUEST_TIMEOUT,
     ERR_CONFLICT,
+    ERR_NOT_FOUND,
+    ERR_RATE_LIMITED,
     SPEC_ERROR_CODES,
     ProtocolError,
     is_valid_page_id,
@@ -119,9 +121,16 @@ async def _send_page_op(
     return False
 
 
+def _error_code(err: Exception) -> int | None:
+    """Protocol error code carried by *err*, or None."""
+    return err.code if isinstance(err, ProtocolError) else None
+
+
 def _is_refusal(err: Exception) -> bool:
     """True when the remote answered *err* itself, rather than going quiet."""
     if not isinstance(err, ProtocolError):
+        return False
+    if err.code == ERR_RATE_LIMITED:
         return False
     message = err.message or ""
     return not (
@@ -184,6 +193,18 @@ async def _add_page_if_missing(conn: LizaIPConnection, page_id: int) -> None:
                 raise
         device_logger(_LOGGER, conn).debug(
             "Page %s already on device, keeping it: %s", page_id, err,
+        )
+
+
+async def _del_page_if_present(conn: LizaIPConnection, page_id: int) -> None:
+    """Delete *page_id*, treating 404 as already absent."""
+    try:
+        await conn.del_page(page_id)
+    except ProtocolError as err:
+        if err.code != ERR_NOT_FOUND:
+            raise
+        device_logger(_LOGGER, conn).debug(
+            "Page %s already absent on device: %s", page_id, err,
         )
 
 
@@ -431,9 +452,10 @@ async def _apply_page_writes(
     rejected: set[int],
     progress: Callable[[int, int], None] | None,
     log: Any,
-) -> list[int]:
-    """Write new/updated pages to the device and return any failed page IDs."""
+) -> tuple[list[int], bool]:
+    """Write new/updated pages; return (failed page IDs, any page recreated)."""
     failed: list[int] = []
+    recreated = False
     total = len(writes)
     if progress is not None:
         progress(0, total)
@@ -457,10 +479,33 @@ async def _apply_page_writes(
             page_data if pid in pages_to_add
             else _page_delta(known_pages.get(pid), page_data)
         )
+        errors: list[Exception] = []
         ok = await _send_page_op(
             partial(conn.set_page, timeout=PAGE_WRITE_TIMEOUT, **payload),
-            "set_page", pid, n, total, log=log,
+            "set_page", pid, n, total, error_sink=errors, log=log,
         )
+        if (
+            not ok
+            and pid not in pages_to_add
+            and errors
+            and _error_code(errors[-1]) == ERR_NOT_FOUND
+        ):
+            # The remote dropped this page since our cache was filled; recreate
+            # it and send the whole payload so the sync heals in one pass.
+            log.info(
+                "Page %d missing on remote (404); recreating and resending full page",
+                pid,
+            )
+            try:
+                await _add_page_if_missing(conn, pid)
+            except Exception as err:
+                log.error("Recreating missing page %d failed: %s", pid, err)
+            else:
+                recreated = True
+                ok = await _send_page_op(
+                    partial(conn.set_page, timeout=PAGE_WRITE_TIMEOUT, **page_data),
+                    "set_page", pid, n, total, log=log,
+                )
         sets.note(ok)
         if ok:
             if pid in add_failed:
@@ -479,7 +524,9 @@ async def _apply_page_writes(
             known_pages.pop(pid, None)
             unsure.add(pid)
             failed.append(pid)
-            if pid in add_failed:
+            if pid in add_failed and (
+                not errors or _error_code(errors[-1]) != ERR_RATE_LIMITED
+            ):
                 # Refused both ways: the device will not store this page at
                 # all. Nothing HA sends changes that, so stop asking.
                 rejected.add(pid)
@@ -491,7 +538,7 @@ async def _apply_page_writes(
     sets.report()
     if progress is not None:
         progress(total, total)
-    return failed
+    return failed, recreated
 
 
 async def _sync_main_pages(
@@ -518,7 +565,10 @@ async def _sync_main_pages(
         ):
             conn.page_cache.main_pages = list(deliverable)
             return None
-        conn.page_cache.main_pages = None
+        if order_errors and _error_code(order_errors[-1]) == ERR_NOT_FOUND:
+            conn.page_cache.forget()
+        else:
+            conn.page_cache.main_pages = None
         # The pages may all be stored and still be in the wrong order, and
         # order is the whole of what navigation shows. Reporting success
         # here would reset the failure counter and leave nothing to retry.
@@ -575,7 +625,7 @@ async def _remove_stale_pages(
 
     failed: list[int] = []
     for pid in remove_order:
-        if await _send_page_op(partial(conn.del_page, pid), "del_page", pid, log=log):
+        if await _send_page_op(partial(_del_page_if_present, conn, pid), "del_page", pid, log=log):
             known_pages.pop(pid, None)
         else:
             failed.append(pid)
@@ -617,12 +667,15 @@ async def _add_missing_pages(
         if adds.tripped:
             adds.skip(pid)
             continue
+        add_errors: list[Exception] = []
         ok = await _send_page_op(
-            partial(_add_page_if_missing, conn, pid), "add_page", pid, log=log,
+            partial(_add_page_if_missing, conn, pid), "add_page", pid,
+            error_sink=add_errors, log=log,
         )
         adds.note(ok)
         if not ok:
-            add_failed.add(pid)
+            if not add_errors or _error_code(add_errors[-1]) != ERR_RATE_LIMITED:
+                add_failed.add(pid)
             unsure.add(pid)
     adds.report()
     # Never asked to create, so not written either -- and not marked as refused,
@@ -742,13 +795,15 @@ async def _sync_config_to_device(
     failed.extend(skipped_list)
 
     total = len(writes)
-    failed.extend(await _apply_page_writes(
+    write_failed, recreated = await _apply_page_writes(
         conn, entry, writes, pages_to_add, add_failed, add_skipped,
         known_pages, unsure, rejected, progress, log,
-    ))
+    )
+    failed.extend(write_failed)
 
     order_error = await _sync_main_pages(
-        conn, main_page_ids, known_pages, device_main_pages, order_changed, log,
+        conn, main_page_ids, known_pages, device_main_pages,
+        order_changed or recreated, log,
     )
 
     newly_rejected = rejected - rejected_before
@@ -953,8 +1008,11 @@ async def async_send_partial_page(
         fields["hash"] = patched["hash"]
     try:
         await conn.set_page(page_id, **fields)
-    except Exception:
-        forget_page(conn, page_id)
+    except Exception as err:
+        if _error_code(err) == ERR_NOT_FOUND:
+            conn.page_cache.forget()
+        else:
+            forget_page(conn, page_id)
         raise
     note_partial_page(conn, page_id, buttons, img_title)
 

@@ -11,6 +11,25 @@ you set up stop working or look different, each with a **What to do:** line
 that says how to get it working again. Features
 that were removed are always listed under **Removed**, new ones under **Added**.
 
+## [2026.12.1b3] - 2026-12-11
+
+### Added
+
+- **Voice (Assist, firmware 11.6.0 or newer).** Hold the voice key on any page
+  where it has no other action — or assign the new `lizaip.start_voice` /
+  `lizaip.stop_voice` actions — to stream audio to your preferred Home Assistant
+  Assist pipeline.
+
+### Fixed
+
+- A remote that reconnected quickly (for example right after a firmware update
+  that cleared its stored pages) could stay blank until Home Assistant was
+  restarted. Home Assistant now always re-checks the remote's pages on reconnect
+  and recovers automatically if the remote reports a page missing (`404`).
+- In the button editor, an open entity or icon picker no longer collapses into a
+  narrow, empty box when the panel updates in the background, and the **Send IR
+  code** form no longer rebuilds on every state change.
+
 ## [2026.12.1b2] - 2026-12-10
 
 ### Changed

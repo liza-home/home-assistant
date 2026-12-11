@@ -76,6 +76,7 @@ from .protocol import (
     normalise_mac,
     validate_page_id,
 )
+from .voice import VoiceSession, hello_voice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -169,6 +170,9 @@ class LizaIPConnection:
         # What the device is known to hold, and the lock the page sync uses.
         self.page_cache = PageCache()
 
+        # The remote's microphone, and the Assist run it feeds (PROTOCOL.md §14).
+        self.voice = VoiceSession(self, entry)
+
         # Wire up protocol event/request handlers
         self._protocol.on_event("button", self._on_button_event)
         self._protocol.on_event("slider", self._on_slider_event)
@@ -177,6 +181,7 @@ class LizaIPConnection:
         # ``gotopage`` (no underscore). Accept both so the event is never lost.
         self._protocol.on_event("gotopage", self._on_goto_page_event)
         self._protocol.on_event("diag", self._on_diag_event)
+        self._protocol.on_event("voice_stopped", self.voice.on_voice_stopped)
         self._protocol.on_request("hello", self._on_hello_request)
         # The remote may also pull what it should show, rather than waiting to
         # be pushed (PROTOCOL.md §8).
@@ -348,6 +353,10 @@ class LizaIPConnection:
             await old_ws.close(code=WSCloseCode.POLICY_VIOLATION, message=b"replaced by new connection")
 
         session_done = asyncio.Event()
+        # A run belongs to the socket it started on; its audio cannot follow.
+        self.voice.on_disconnect()
+        # Replaced sockets bypass _teardown_session's reset; re-query on connect.
+        self.page_cache.reset()
         self._ws = ws
         self._session_done = session_done
         self._hello_ws = None
@@ -397,6 +406,7 @@ class LizaIPConnection:
         # Only tear down state that still belongs to *this* socket. If a newer
         # connection has already replaced self._ws, leave it alone.
         if self._ws is ws:
+            self.voice.on_disconnect()
             self._ws = None
             self._session_done = None
             self._protocol.set_ws(None)
@@ -778,6 +788,9 @@ class LizaIPConnection:
         async for msg in ws:
             if msg.type == aiohttp.WSMsgType.TEXT:
                 self._protocol.handle_raw(msg.data)
+            elif msg.type == aiohttp.WSMsgType.BINARY:
+                self._protocol.note_rx()
+                self.voice.feed(msg.data)
             elif msg.type == aiohttp.WSMsgType.ERROR:
                 self._logger.warning("WebSocket error: %s", ws.exception())
                 break
@@ -809,6 +822,7 @@ class LizaIPConnection:
             # that goes unanswered is a failure, not a doze.
             result = await self._protocol.send_request("hello", {
                 "protocol_version": PROTOCOL_VERSION,
+                "voice": hello_voice(),
             }, wait_while_silent=False)
             if not self._mac_matches(result.get("device_id")):
                 return False
@@ -819,6 +833,7 @@ class LizaIPConnection:
             # `or` rather than a plain assignment: firmware that does not
             # report a model must not erase one an earlier build told us.
             self._device_model_id = result.get("model_id") or self._device_model_id
+            self.voice.set_device_caps(result.get("voice"), self._device_version)
             self._persist_hello_facts()
             self._logger.info(
                 "Hello: id=%s ver=%s proto=%s",
@@ -1044,10 +1059,11 @@ class LizaIPConnection:
         self._device_mac = data.get("device_id")
         self._device_version = data.get("version")
         self._device_model_id = data.get("model_id") or self._device_model_id
+        self.voice.set_device_caps(data.get("voice"), self._device_version)
         self._persist_hello_facts()
-        fire_and_forget(
-            self._protocol.send_response("hello", seq_id, {"protocol_version": PROTOCOL_VERSION})
-        )
+        fire_and_forget(self._protocol.send_response(
+            "hello", seq_id, {"protocol_version": PROTOCOL_VERSION, "voice": hello_voice()},
+        ))
 
     async def _refuse_hello(self, seq_id: int) -> None:
         ws = self._ws

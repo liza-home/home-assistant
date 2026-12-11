@@ -50,6 +50,7 @@ from ._state import (
     get_selected_button,
 )
 from ..ir.sender import pressing_entry_id
+from ..device.voice import pressing_button
 from ..runtime import entry_connection, get_store, resolve_device_id
 from .helpers import first_step, resolve_step_entity
 from .icons import _compute_next_state_tooltip, _match_state_icon, toggle_icon
@@ -770,12 +771,16 @@ async def longtouch_assignment(
 _SEND_IR = f"{DOMAIN}.send_ir"
 
 
-async def _run_pressed(script: Script, context: Context, entry_id: str) -> None:
-    """Run a button's script, naming its remote to steps that cannot (``remote.send_command``)."""
+async def _run_pressed(
+    script: Script, context: Context, entry_id: str, button_key: str,
+) -> None:
+    """Run a button's script, naming its remote and key to steps that cannot."""
     token = pressing_entry_id.set(entry_id)
+    button_token = pressing_button.set(button_key)
     try:
         await script.async_run(context=context)
     finally:
+        pressing_button.reset(button_token)
         pressing_entry_id.reset(token)
 
 
@@ -855,7 +860,7 @@ async def execute_longtouch(
         script.name, len(script.sequence), page_id, button_key,
     )
     try:
-        await _run_pressed(script, context, entry_id)
+        await _run_pressed(script, context, entry_id, button_key)
     except Exception:
         log.exception("Long touch failed for %s/%s", page_id, button_key)
 
@@ -1018,7 +1023,7 @@ async def execute_action(
     try:
         # The author's context, so HA applies that person's permissions and
         # traces the resulting calls back to them.
-        await _run_pressed(script, context, entry_id)
+        await _run_pressed(script, context, entry_id, button_key)
     except Exception:
         # User-authored action failures must not tear down device event dispatch.
         log.exception("Action failed for %s/%s", page_id, button_key)

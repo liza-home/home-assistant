@@ -217,6 +217,20 @@
           "description": "« true » affiche la page, « false » la masque, « toggle » l'inverse."
         }
       }
+    },
+    "start_voice": {
+      "name": "Démarrer la voix",
+      "description": "Fait écouter une télécommande lizaIP et transmet ce qu'elle entend à Assist. Depuis un bouton, l'enregistrement s'arrête au relâchement ; sinon quand vous cessez de parler."
+    },
+    "stop_voice": {
+      "name": "Arrêter la voix",
+      "description": "Termine l'enregistrement d'une télécommande lizaIP.",
+      "fields": {
+        "cancel": {
+          "name": "Annuler",
+          "description": "Abandonner la demande au lieu d'exécuter ce qui a été dit."
+        }
+      }
     }
   },
   "exceptions": {
@@ -303,6 +317,21 @@
     },
     "page_not_found": {
       "message": "There is no page {page_id} on this device."
+    },
+    "voice_unsupported": {
+      "message": "La télécommande lizaIP ne peut pas enregistrer la voix, ou dans aucun format que Home Assistant sait décoder."
+    },
+    "voice_busy": {
+      "message": "La télécommande lizaIP enregistre déjà."
+    },
+    "voice_locked": {
+      "message": "La télécommande lizaIP ne peut pas enregistrer pour le moment : {error}"
+    },
+    "voice_start_failed": {
+      "message": "La télécommande lizaIP n'a pas commencé l'enregistrement : {error}"
+    },
+    "voice_no_pipeline": {
+      "message": "Aucun pipeline Assist n'est configuré."
     }
   },
   "issues": {

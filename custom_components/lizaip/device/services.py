@@ -1,6 +1,7 @@
 """Service handlers for the lizaIP integration."""
 from __future__ import annotations
 
+import asyncio
 from functools import partial
 import base64
 import binascii
@@ -26,7 +27,8 @@ from homeassistant.helpers.target import (
 )
 
 from ..const import DOMAIN
-from ..ir.sender import async_send_key
+from ..ir.sender import async_send_key, pressing_entry_id
+from .voice import pressing_button
 from ..config.internal_commands import (
     InternalCommand,
     InternalCommandError,
@@ -161,6 +163,41 @@ async def _async_handle_launch_app(hass: HomeAssistant, call: ServiceCall) -> No
         )
 
 
+def _voice_entries(hass: HomeAssistant, data: Any) -> list[ConfigEntry]:
+    """The remotes a voice call names; a button step naming none means its own remote."""
+    if _selected_entry_ids(hass, data) is None and (entry_id := pressing_entry_id.get()):
+        data = {**data, "config_entry_id": entry_id}
+    return _target_entries(hass, data)
+
+
+async def _async_handle_start_voice(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Have the remote record and pass what it hears to Assist (PROTOCOL.md §14).
+
+    Run from a button press, releasing that button ends the recording.
+    """
+    pressing = pressing_entry_id.get()
+    results = await asyncio.gather(
+        *(
+            entry.runtime_data.connection.voice.async_start(
+                hass, call.context,
+                hold_button=pressing_button.get() if entry.entry_id == pressing else None,
+            )
+            for entry in _voice_entries(hass, call.data)
+        ),
+        return_exceptions=True,
+    )
+    # Every remote gets its start; the first failure is reported afterwards.
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+
+
+async def _async_handle_stop_voice(hass: HomeAssistant, call: ServiceCall) -> None:
+    """End the remote's recording; ``cancel`` also abandons the run."""
+    for entry in _voice_entries(hass, call.data):
+        entry.runtime_data.connection.voice.stop(cancel=call.data.get("cancel", False))
+
+
 async def _async_handle_set_page_visibility(hass: HomeAssistant, call: ServiceCall) -> None:
     """Show or hide one page of the targeted remotes."""
     page_id: int = call.data["page_id"]
@@ -228,6 +265,23 @@ def async_register_services(hass: HomeAssistant) -> None:
             vol.Schema({
                 vol.Required("entity_id"): cv.entity_ids,
                 vol.Required("app_id"): cv.string,
+            }),
+        ),
+        (
+            "start_voice",
+            _async_handle_start_voice,
+            vol.Schema({
+                vol.Optional("config_entry_id"): cv.string,
+                **cv.TARGET_SERVICE_FIELDS,
+            }),
+        ),
+        (
+            "stop_voice",
+            _async_handle_stop_voice,
+            vol.Schema({
+                vol.Optional("cancel", default=False): cv.boolean,
+                vol.Optional("config_entry_id"): cv.string,
+                **cv.TARGET_SERVICE_FIELDS,
             }),
         ),
         (

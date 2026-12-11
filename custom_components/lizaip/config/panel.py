@@ -38,6 +38,7 @@ from ..config.page_templates import refresh as _template_refresh
 from .variables import async_setup_variable_listener
 from .websocket import register_commands
 from ..device.const import LIZAIP_HELLO_EVENT
+from ..device.protocol import ERR_NOT_FOUND, ProtocolError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -337,9 +338,29 @@ async def _setup_icon_push_queue(
         remote answers -4 until its hello is done, and the sync that follows
         the hello sends the current icons anyway.
         """
-        await _device_sync_mod.async_send_partial_page(
-            entry_connection(entry), page_id, buttons, img_title,
-        )
+        conn = entry_connection(entry)
+        try:
+            await _device_sync_mod.async_send_partial_page(
+                conn, page_id, buttons, img_title,
+            )
+        except ProtocolError as err:
+            if (
+                err.code == ERR_NOT_FOUND
+                and conn is not None
+                and page_id not in conn.page_cache.rejected
+                and not conn.page_cache.lock.locked()
+            ):
+                device_logger(_LOGGER, entry).info(
+                    "Remote reported page %d missing (404); scheduling full resync",
+                    page_id,
+                )
+                entry.async_create_background_task(
+                    hass,
+                    _device_sync_mod.sync_config_to_device(hass, entry),
+                    f"lizaip resync after 404 on page {page_id}",
+                )
+                return
+            raise
 
     push_queue = IconPushQueue(
         _send_page,

@@ -107,3 +107,21 @@ set_page_visibility:
             - "true"
             - "false"
             - "toggle"
+
+start_voice:
+  # Records on the remote and hands the speech to the preferred Assist pipeline.
+  target:
+    entity:
+      integration: lizaip
+    primary_entities_only: false
+
+stop_voice:
+  target:
+    entity:
+      integration: lizaip
+    primary_entities_only: false
+  fields:
+    cancel:
+      default: false
+      selector:
+        boolean:

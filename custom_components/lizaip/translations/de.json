@@ -217,6 +217,20 @@
           "description": "„true“ zeigt die Seite, „false“ blendet sie aus, „toggle“ schaltet um."
         }
       }
+    },
+    "start_voice": {
+      "name": "Sprachsteuerung starten",
+      "description": "Lässt eine lizaIP-Fernbedienung zuhören und gibt das Gesagte an Assist weiter. Von einer Taste aus endet die Aufnahme beim Loslassen, sonst wenn du aufhörst zu sprechen."
+    },
+    "stop_voice": {
+      "name": "Sprachsteuerung beenden",
+      "description": "Beendet die Aufnahme einer lizaIP-Fernbedienung.",
+      "fields": {
+        "cancel": {
+          "name": "Abbrechen",
+          "description": "Die Anfrage verwerfen, statt das Gesagte auszuführen."
+        }
+      }
     }
   },
   "exceptions": {
@@ -303,6 +317,21 @@
     },
     "page_not_found": {
       "message": "Auf diesem Gerät gibt es keine Seite {page_id}."
+    },
+    "voice_unsupported": {
+      "message": "Die lizaIP-Fernbedienung kann keine Sprache aufnehmen oder in keinem Format, das Home Assistant dekodieren kann."
+    },
+    "voice_busy": {
+      "message": "Die lizaIP-Fernbedienung nimmt bereits auf."
+    },
+    "voice_locked": {
+      "message": "Die lizaIP-Fernbedienung kann gerade nicht aufnehmen: {error}"
+    },
+    "voice_start_failed": {
+      "message": "Die lizaIP-Fernbedienung hat die Aufnahme nicht gestartet: {error}"
+    },
+    "voice_no_pipeline": {
+      "message": "Es ist keine Assist-Pipeline eingerichtet."
     }
   },
   "issues": {

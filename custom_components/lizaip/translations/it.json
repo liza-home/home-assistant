@@ -217,6 +217,20 @@
           "description": "«true» mostra la pagina, «false» la nasconde, «toggle» la inverte."
         }
       }
+    },
+    "start_voice": {
+      "name": "Avvia voce",
+      "description": "Fa ascoltare un telecomando lizaIP e passa ciò che sente ad Assist. Da un pulsante, la registrazione termina al rilascio; altrimenti quando smetti di parlare."
+    },
+    "stop_voice": {
+      "name": "Ferma voce",
+      "description": "Termina la registrazione di un telecomando lizaIP.",
+      "fields": {
+        "cancel": {
+          "name": "Annulla",
+          "description": "Scarta la richiesta invece di eseguire quanto detto."
+        }
+      }
     }
   },
   "exceptions": {
@@ -303,6 +317,21 @@
     },
     "page_not_found": {
       "message": "There is no page {page_id} on this device."
+    },
+    "voice_unsupported": {
+      "message": "Il telecomando lizaIP non può registrare la voce, o non in un formato che Home Assistant sa decodificare."
+    },
+    "voice_busy": {
+      "message": "Il telecomando lizaIP sta già registrando."
+    },
+    "voice_locked": {
+      "message": "Il telecomando lizaIP non può registrare ora: {error}"
+    },
+    "voice_start_failed": {
+      "message": "Il telecomando lizaIP non ha avviato la registrazione: {error}"
+    },
+    "voice_no_pipeline": {
+      "message": "Nessuna pipeline di Assist configurata."
     }
   },
   "issues": {

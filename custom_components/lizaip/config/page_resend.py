@@ -19,6 +19,7 @@ from typing import Any, Final
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.event import async_call_later
 
+from ..device.protocol import ERR_NOT_FOUND
 from ..runtime import entry_connection
 from ..shared.firmware import firmware_allows
 from ..shared.logs import device_logger
@@ -94,6 +95,8 @@ async def async_resend_page(entry: Any, page_id: int) -> bool:
         try:
             await conn.set_page(**{**payload, "page_id": page_id})
         except Exception as err:
+            if getattr(err, "code", None) == ERR_NOT_FOUND:
+                cache.forget()
             log.debug("Resending page %s on open failed: %s", page_id, err)
             return False
     log.debug("Resent page %s on open", page_id)

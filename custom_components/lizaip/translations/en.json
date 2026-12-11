@@ -217,6 +217,20 @@
           "description": "True shows the page, false hides it, toggle flips it."
         }
       }
+    },
+    "start_voice": {
+      "name": "Start voice",
+      "description": "Have a lizaIP remote listen and pass what it hears to Assist. Run from a button, the recording ends when the button is released; otherwise when you stop talking."
+    },
+    "stop_voice": {
+      "name": "Stop voice",
+      "description": "End a lizaIP remote's recording.",
+      "fields": {
+        "cancel": {
+          "name": "Cancel",
+          "description": "Abandon the request instead of acting on what was said."
+        }
+      }
     }
   },
   "exceptions": {
@@ -303,6 +317,21 @@
     },
     "page_not_found": {
       "message": "There is no page {page_id} on this device."
+    },
+    "voice_unsupported": {
+      "message": "The lizaIP remote cannot record voice, or records in no format Home Assistant can decode."
+    },
+    "voice_busy": {
+      "message": "The lizaIP remote is already recording."
+    },
+    "voice_locked": {
+      "message": "The lizaIP remote cannot record right now: {error}"
+    },
+    "voice_start_failed": {
+      "message": "The lizaIP remote did not start recording: {error}"
+    },
+    "voice_no_pipeline": {
+      "message": "No Assist pipeline is set up."
     }
   },
   "issues": {

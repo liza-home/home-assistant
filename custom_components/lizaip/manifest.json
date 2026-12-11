@@ -2,6 +2,7 @@
   "domain": "lizaip",
   "name": "lizaIP",
   "after_dependencies": [
+    "assist_pipeline",
     "recorder"
   ],
   "codeowners": [
@@ -23,7 +24,7 @@
     "fonttools>=4.50.0",
     "brotli>=1.1.0"
   ],
-  "version": "2026.12.1b2",
+  "version": "2026.12.1b3",
   "zeroconf": [
     {
       "type": "_lizaip._tcp.local."

@@ -217,6 +217,20 @@
           "description": "«true» muestra la página, «false» la oculta y «toggle» la alterna."
         }
       }
+    },
+    "start_voice": {
+      "name": "Iniciar voz",
+      "description": "Hace que un mando lizaIP escuche y pase lo que oye a Assist. Desde un botón, la grabación termina al soltarlo; si no, cuando dejas de hablar."
+    },
+    "stop_voice": {
+      "name": "Detener voz",
+      "description": "Termina la grabación de un mando lizaIP.",
+      "fields": {
+        "cancel": {
+          "name": "Cancelar",
+          "description": "Descartar la petición en lugar de ejecutar lo dicho."
+        }
+      }
     }
   },
   "exceptions": {
@@ -303,6 +317,21 @@
     },
     "page_not_found": {
       "message": "There is no page {page_id} on this device."
+    },
+    "voice_unsupported": {
+      "message": "El mando lizaIP no puede grabar voz, o no en un formato que Home Assistant pueda decodificar."
+    },
+    "voice_busy": {
+      "message": "El mando lizaIP ya está grabando."
+    },
+    "voice_locked": {
+      "message": "El mando lizaIP no puede grabar ahora: {error}"
+    },
+    "voice_start_failed": {
+      "message": "El mando lizaIP no empezó a grabar: {error}"
+    },
+    "voice_no_pipeline": {
+      "message": "No hay ninguna canalización de Assist configurada."
     }
   },
   "issues": {

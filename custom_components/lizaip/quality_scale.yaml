@@ -39,7 +39,7 @@ rules:
   docs-actions:
     status: done
     comment: >
-      Every action (firmware_update, send_ir, launch_app, goto_page, set_page_visibility and the other
+      Every action (firmware_update, send_ir, start_voice, stop_voice, launch_app, goto_page, set_page_visibility and the other
       device commands, refresh_dynamic_sources) is described in services.yaml,
       strings.json and the "Actions" section of README.public.md.
   docs-conditions:
@@ -87,7 +87,8 @@ rules:
     comment: >
       A bad target, an unknown or non-remote entry, a disconnected device or bad
       input raise a translated ServiceValidationError; a device that refuses or
-      fails raises a translated HomeAssistantError.
+      fails raises a translated HomeAssistantError (start_voice: 409/423/400,
+      or no Assist pipeline).
   config-entry-unloading:
     status: done
     comment: async_unload_entry disconnects WebSocket and unloads platforms.

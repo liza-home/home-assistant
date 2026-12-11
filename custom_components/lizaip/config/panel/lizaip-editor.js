@@ -1098,8 +1098,14 @@ export const EditorMixin = {
     if (!send) return base;
     // The remote is the one the button sits on, so the action offers neither a
     // remote nor a target: only an IR key button (an IR code is left to automations).
+    // Keyed on the services alone: `base` is new on every state tick.
     const cached = this._irHassCache;
-    if (cached?.services === base.services && cached.hass === base) return cached.whole;
+    if (cached?.services === base.services) {
+      if (cached.hass === base) return cached.whole;
+      const whole = { ...base, services: cached.whole.services };
+      this._irHassCache = { ...cached, hass: base, whole };
+      return whole;
+    }
     const { target: _t, via: _v, device_id: _d, key: _k, config_entry_id: _c, ...rest } = send;
     const fields = {
       entity_id: { required: true, selector: { entity: { filter: { integration: "lizaip", domain: "button" } } } },
