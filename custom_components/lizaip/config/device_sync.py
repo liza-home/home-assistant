@@ -34,6 +34,7 @@ from ..device.protocol import (
     ProtocolError,
     is_valid_page_id,
 )
+from ..imgserv import media_refs
 from ..runtime import entry_connection, entry_device_id
 from ..data import lizaip_data
 from ..shared.logs import device_logger
@@ -440,6 +441,33 @@ async def _build_desired_pages(
     return desired_pages, main_page_ids
 
 
+#: Longest a connecting remote waits for `async_prime_media_refs`.
+PRIME_TIMEOUT = 5.0
+
+#: Entries whose picture refs were registered since Home Assistant started.
+_primed_entries: set[str] = set()
+
+
+async def async_prime_media_refs(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Register the picture refs of *entry*'s pages, once per Home Assistant run.
+
+    The ref table is empty after a restart, and a remote fetches its missing
+    pictures as soon as its WebSocket is accepted, before any sync could fill it.
+    """
+    if entry.entry_id in _primed_entries:
+        return
+    log = device_logger(_LOGGER, entry)
+    try:
+        async with asyncio.timeout(PRIME_TIMEOUT):
+            effective = await async_effective_pages(hass, entry)
+            desired_pages, _ = await _build_desired_pages(hass, entry, effective, log)
+    except Exception as err:
+        log.debug("Could not register picture refs before connecting: %r", err)
+        return
+    media_refs.with_references(desired_pages)
+    _primed_entries.add(entry.entry_id)
+
+
 async def _apply_page_writes(
     conn: Any,
     entry: ConfigEntry,
@@ -708,6 +736,9 @@ async def _sync_config_to_device(
 
     # Build desired state
     desired_pages, main_page_ids = await _build_desired_pages(hass, entry, effective, log)
+    # A page the hash diff skips is never resent, so after a restart its
+    # pictures' refs would be unknown and the remote would get 404s.
+    media_refs.with_references(desired_pages)
 
     desired_hash_map = {p["page_id"]: p["hash"] for p in desired_pages}
     desired_page_ids = set(desired_hash_map.keys())

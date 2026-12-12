@@ -7,8 +7,9 @@ imgserv expands it back into the spelled-out request. Everything else -- the
 page payload, its hash, the panel -- keeps the spelled-out URL.
 
 The table lives in memory and keeps the ``MAX_REFS`` most recently used URLs.
-It is empty after a restart, which needs no repair: a fresh connection clears
-the remote and writes every page again (``device_sync``), refilling it.
+It is empty after a restart. ``device_sync`` refills it before a remote's
+WebSocket is accepted (the remote fetches missing pictures right then) and on
+every sync, since a reconnect only resends pages whose hash changed.
 
 TEMPORARY: remove this module once LZIP-8 is implemented.
 """

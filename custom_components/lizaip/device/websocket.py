@@ -7,6 +7,7 @@ from ipaddress import ip_address
 from aiohttp import web
 
 from homeassistant.components.http import HomeAssistantView
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.network import is_cloud_connection
 
@@ -107,14 +108,24 @@ class LizaIPWebSocketView(HomeAssistantView):
             )
 
         ws = web.WebSocketResponse(heartbeat=_HEARTBEAT_SECONDS)
+        # Before the handshake: accepting it makes the remote fetch its pictures.
+        entry = self._find_entry(hass, device_id)
+        if entry is not None:
+            from ..config.device_sync import async_prime_media_refs
+
+            await async_prime_media_refs(hass, entry)
         await ws.prepare(request)
         peer_ip = request.remote
         await connection.accept(ws, peer_ip)
         return ws
 
-    def _find_connection(self, hass: HomeAssistant, device_id: str) -> LizaIPConnection | None:
+    def _find_entry(self, hass: HomeAssistant, device_id: str) -> ConfigEntry | None:
         for entry in hass.config_entries.async_entries(DOMAIN):
-            if entry.unique_id == device_id and (conn := entry_connection(entry)) is not None:
-                return conn
+            if entry.unique_id == device_id and entry_connection(entry) is not None:
+                return entry
         return None
+
+    def _find_connection(self, hass: HomeAssistant, device_id: str) -> LizaIPConnection | None:
+        entry = self._find_entry(hass, device_id)
+        return entry_connection(entry) if entry is not None else None
 

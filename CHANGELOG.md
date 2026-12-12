@@ -11,6 +11,14 @@ you set up stop working or look different, each with a **What to do:** line
 that says how to get it working again. Features
 that were removed are always listed under **Removed**, new ones under **Added**.
 
+## [2026.12.1b4] - 2026-12-12
+
+### Fixed
+
+- After Home Assistant restarted, buttons on pages you had not changed could show
+  an empty tile instead of their picture until the page was edited or the remote
+  was re-synced. The pictures now load right after the restart.
+
 ## [2026.12.1b3] - 2026-12-11
 
 ### Added
